@@ -33,7 +33,7 @@ EXTRA_SLOTS = (
 
 
 @dataclass
-class SimPrinter:
+class SimPrinter:  # mutable on purpose: it is a stand-in for a live machine
     speed: float = 60.0
     slots: list[tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_SLOTS))
     files: dict[str, int] = field(default_factory=dict)  # name → estimated seconds
@@ -43,6 +43,7 @@ class SimPrinter:
     duration: float = 0.0
     last_tick: float = field(default_factory=time.monotonic)
     klippy: str = "ready"
+    history: list[dict] = field(default_factory=list)  # newest first, like Moonraker
 
     def advance(self) -> None:
         now = time.monotonic()
@@ -93,8 +94,19 @@ def create_simulator(printer: SimPrinter | None = None) -> FastAPI:
     def query() -> dict:
         return {"result": {"status": sim.status()}}
 
+    @app.get("/server/info")
+    def server_info() -> dict:
+        return {"result": {"klippy_state": sim.klippy, "moonraker_version": "simulated"}}
+
+    @app.get("/server/history/list")
+    def history(limit: int = 50) -> dict:
+        return {"result": {"count": len(sim.history), "jobs": sim.history[:limit]}}
+
     @app.post("/server/files/upload", status_code=201)
-    async def upload(file: UploadFile = File(...), root: str = Form("gcodes")) -> dict:
+    async def upload(
+        file: UploadFile = File(...),  # noqa: B008 - FastAPI's way to declare an upload
+        root: str = Form("gcodes"),
+    ) -> dict:
         data = (await file.read()).decode("utf-8", "replace")
         sim.files[file.filename or "upload.gcode"] = parse_text(data).estimated_seconds or 1800
         return {"result": "success", "item": {"path": file.filename, "root": root}}
@@ -117,6 +129,7 @@ def create_simulator(printer: SimPrinter | None = None) -> FastAPI:
         sim.advance()
         sim.state, sim.filename, sim.elapsed = "printing", filename, 0.0
         sim.duration = float(sim.files[filename])
+        sim.history.insert(0, {"filename": filename, "start_time": time.time()})
         return {"result": "ok"}
 
     @app.post("/printer/print/pause")
@@ -167,7 +180,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--speed", type=float, default=60.0, help="how much faster than real time")
     args = parser.parse_args(argv)
     ports = ", ".join(str(args.port + i) for i in range(args.count))
-    print(f"Simulated U1 printers on 127.0.0.1 ports {ports}")  # noqa: T201 - CLI output
+    print(f"Simulated U1 printers on 127.0.0.1 ports {ports}")
     asyncio.run(_serve(args.count, args.port, args.speed))
 
 

@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS printers (
     enabled INTEGER NOT NULL DEFAULT 1,
     bed_clear INTEGER NOT NULL DEFAULT 0,
     was_printing INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '[]',
+    spools TEXT NOT NULL DEFAULT '{}',
+    last_seen REAL,
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -35,11 +38,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     file_id INTEGER NOT NULL REFERENCES files(id),
     status TEXT NOT NULL DEFAULT 'queued',
     position REAL NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
     target_printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+    target_tag TEXT,
     printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
     remote_name TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
+    filament_grams REAL,
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL
@@ -47,11 +53,38 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+# Columns added after the first release: (table, column, definition)
+MIGRATIONS = (
+    ("printers", "was_printing", "INTEGER NOT NULL DEFAULT 0"),
+    ("printers", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+    ("printers", "spools", "TEXT NOT NULL DEFAULT '{}'"),
+    ("printers", "last_seen", "REAL"),
+    ("jobs", "priority", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "target_tag", "TEXT"),
+    ("jobs", "filament_grams", "REAL"),
+)
+
 # starting: claimed by a printer, being uploaded and started
 JOB_STATUSES = ("queued", "starting", "printing", "done", "failed", "cancelled")
 IN_PROGRESS = "('starting', 'printing')"
-DEFAULT_SETTINGS: dict[str, Any] = {"auto_dispatch": True, "match_materials": True}
-PRINTER_FIELDS = ("name", "host", "port", "api_key", "enabled")
+ENDED = "('done', 'failed', 'cancelled')"
+NOTIFY_EVENTS = (
+    "job_done", "job_failed", "job_cancelled", "dispatch_error", "printer_error",
+    "printer_offline", "print_end", "spoolman_error",
+)
+DEFAULT_NOTIFY_EVENTS = (
+    "job_done", "job_failed", "job_cancelled", "dispatch_error", "printer_error", "printer_offline",
+)
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "auto_dispatch": True,
+    "match_materials": True,
+    "match_colors": False,
+    "notifications": [],
+    "notify_events": list(DEFAULT_NOTIFY_EVENTS),
+    "spoolman_url": "",
+}
+PRINTER_FIELDS = ("name", "host", "port", "api_key", "enabled", "tags", "spools")
+JSON_PRINTER_FIELDS = ("tags", "spools")
 
 
 class Database:
@@ -62,11 +95,18 @@ class Database:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(SCHEMA)
-            columns = {r[1] for r in self._conn.execute("PRAGMA table_info(printers)")}
-            if "was_printing" not in columns:  # databases from 0.1.0 development builds
-                self._conn.execute(
-                    "ALTER TABLE printers ADD COLUMN was_printing INTEGER NOT NULL DEFAULT 0"
-                )
+            self._migrate()
+
+    def _migrate(self) -> None:
+        for table, column, definition in MIGRATIONS:
+            columns = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                if column == "last_seen":
+                    # Upgrading from 0.1.0: when each printer was last seen is
+                    # unknown, so beds must be confirmed again once
+                    self._conn.execute("UPDATE printers SET bed_clear = 0")
+        self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()
@@ -80,30 +120,50 @@ class Database:
         return rows[0] if rows else None
 
     def _write(self, sql: str, args: tuple = ()) -> int:
+        """Run a statement; returns the new row id."""
         with self._lock, self._conn:
             return self._conn.execute(sql, args).lastrowid or 0
 
+    def _change(self, sql: str, args: tuple = ()) -> int:
+        """Run a statement; returns how many rows it changed."""
+        with self._lock, self._conn:
+            return self._conn.execute(sql, args).rowcount
+
     # Printers -----------------------------------------------------------
 
+    @staticmethod
+    def _printer_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {**row, "tags": json.loads(row["tags"] or "[]"),
+                "spools": json.loads(row["spools"] or "{}")}
+
     def list_printers(self) -> list[dict[str, Any]]:
-        return self._all("SELECT * FROM printers ORDER BY name COLLATE NOCASE, id")
+        rows = self._all("SELECT * FROM printers ORDER BY name COLLATE NOCASE, id")
+        return [self._printer_row(r) for r in rows]  # type: ignore[misc]
 
     def get_printer(self, printer_id: int) -> dict[str, Any] | None:
-        return self._one("SELECT * FROM printers WHERE id = ?", (printer_id,))
+        return self._printer_row(self._one("SELECT * FROM printers WHERE id = ?", (printer_id,)))
 
-    def add_printer(self, name: str, host: str, port: int, api_key: str | None) -> dict[str, Any]:
+    def add_printer(
+        self, name: str, host: str, port: int, api_key: str | None, tags: list[str] | None = None
+    ) -> dict[str, Any]:
         new_id = self._write(
-            "INSERT INTO printers (name, host, port, api_key, created_at) VALUES (?, ?, ?, ?, ?)",
-            (name, host, port, api_key or None, time.time()),
+            "INSERT INTO printers (name, host, port, api_key, tags, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (name, host, port, api_key or None, json.dumps(tags or []), time.time()),
         )
         return self.get_printer(new_id)  # type: ignore[return-value]
 
     def update_printer(self, printer_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
-        fields = {k: v for k, v in changes.items() if k in PRINTER_FIELDS}
+        fields = {
+            k: json.dumps(v) if k in JSON_PRINTER_FIELDS else v
+            for k, v in changes.items() if k in PRINTER_FIELDS
+        }
         if fields:
             assignments = ", ".join(f"{k} = ?" for k in fields)
             self._write(
-                f"UPDATE printers SET {assignments} WHERE id = ?",  # noqa: S608 - keys whitelisted
+                f"UPDATE printers SET {assignments} WHERE id = ?",
                 (*fields.values(), printer_id),
             )
         return self.get_printer(printer_id)
@@ -114,13 +174,24 @@ class Database:
     def set_was_printing(self, printer_id: int, printing: bool) -> None:
         self._write("UPDATE printers SET was_printing = ? WHERE id = ?", (int(printing), printer_id))
 
+    def set_last_seen(self, printer_id: int, when: float) -> None:
+        self._write("UPDATE printers SET last_seen = ? WHERE id = ?", (when, printer_id))
+
     def delete_printer(self, printer_id: int) -> None:
+        now = time.time()
         # The print may still be running on the machine, so it is not requeued
         self._write(
             "UPDATE jobs SET status = 'failed', finished_at = ?, "
             "last_error = 'printer removed from the farm' "
             f"WHERE printer_id = ? AND status IN {IN_PROGRESS}",
-            (time.time(), printer_id),
+            (now, printer_id),
+        )
+        # Jobs pinned to this printer must not fall back to "any printer"
+        self._write(
+            "UPDATE jobs SET status = 'cancelled', finished_at = ?, "
+            "last_error = 'its printer was removed from the farm' "
+            "WHERE target_printer_id = ? AND status = 'queued'",
+            (now, printer_id),
         )
         self._write("DELETE FROM printers WHERE id = ?", (printer_id,))
 
@@ -151,7 +222,8 @@ class Database:
 
     def file_in_use(self, file_id: int) -> bool:
         row = self._one(
-            f"SELECT COUNT(*) AS n FROM jobs WHERE file_id = ? AND status IN ('queued', 'starting', 'printing')",
+            "SELECT COUNT(*) AS n FROM jobs WHERE file_id = ? "
+            "AND status IN ('queued', 'starting', 'printing')",
             (file_id,),
         )
         return bool(row and row["n"])
@@ -172,15 +244,22 @@ class Database:
         meta = json.loads(row.pop("file_meta") or "{}")
         return {**row, "meta": meta, "has_thumbnail": bool(row["has_thumbnail"])}
 
-    def add_jobs(self, file_id: int, copies: int, target_printer_id: int | None) -> list[int]:
+    def add_jobs(
+        self,
+        file_id: int,
+        copies: int,
+        target_printer_id: int | None,
+        target_tag: str | None = None,
+        priority: int = 0,
+    ) -> list[int]:
         top = self._one("SELECT COALESCE(MAX(position), 0) AS p FROM jobs")
         start = (top["p"] if top else 0) + 1
         now = time.time()
         return [
             self._write(
-                "INSERT INTO jobs (file_id, position, target_printer_id, created_at) "
-                "VALUES (?, ?, ?, ?)",
-                (file_id, start + i, target_printer_id, now),
+                "INSERT INTO jobs (file_id, position, priority, target_printer_id, target_tag, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (file_id, start + i, priority, target_printer_id, target_tag, now),
             )
             for i in range(copies)
         ]
@@ -190,7 +269,9 @@ class Database:
         return self._job_row(row) if row else None
 
     def queued_jobs(self) -> list[dict[str, Any]]:
-        rows = self._all(f"{self._JOB_SELECT} WHERE status = 'queued' ORDER BY position, jobs.id")
+        rows = self._all(
+            f"{self._JOB_SELECT} WHERE status = 'queued' ORDER BY priority DESC, position, jobs.id"
+        )
         return [self._job_row(r) for r in rows]
 
     def active_jobs(self) -> list[dict[str, Any]]:
@@ -199,11 +280,26 @@ class Database:
 
     def history(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._all(
-            f"{self._JOB_SELECT} WHERE status IN ('done', 'failed', 'cancelled') "
-            "ORDER BY finished_at DESC LIMIT ?",
+            f"{self._JOB_SELECT} WHERE status IN {ENDED} ORDER BY finished_at DESC LIMIT ?",
             (limit,),
         )
         return [self._job_row(r) for r in rows]
+
+    def ended_jobs_since(self, since: float) -> list[dict[str, Any]]:
+        """Finished jobs, for statistics."""
+        return self._all(
+            "SELECT id, printer_id, status, started_at, finished_at, filament_grams FROM jobs "
+            f"WHERE status IN {ENDED} AND finished_at >= ?",
+            (since,),
+        )
+
+    def job_counts(self) -> dict[str, int]:
+        rows = self._all("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status")
+        return {status: 0 for status in JOB_STATUSES} | {r["status"]: r["n"] for r in rows}
+
+    def filament_total(self) -> float:
+        row = self._one("SELECT COALESCE(SUM(filament_grams), 0) AS g FROM jobs")
+        return float(row["g"]) if row else 0.0
 
     def active_job_for(self, printer_id: int) -> dict[str, Any] | None:
         row = self._one(
@@ -211,12 +307,13 @@ class Database:
         )
         return self._job_row(row) if row else None
 
-    def claim_job(self, job_id: int, printer_id: int, remote_name: str) -> None:
-        self._write(
+    def claim_job(self, job_id: int, printer_id: int, remote_name: str) -> bool:
+        """Take a queued job for a printer; False when it is no longer queued."""
+        return bool(self._change(
             "UPDATE jobs SET status = 'starting', printer_id = ?, remote_name = ?, started_at = ? "
             "WHERE id = ? AND status = 'queued'",
             (printer_id, remote_name, time.time(), job_id),
-        )
+        ))
 
     def recover_claimed_jobs(self) -> None:
         """After a restart: treat interrupted sends as started; tracking settles them."""
@@ -226,62 +323,79 @@ class Database:
             (time.time(),),
         )
 
-    def mark_job_started(self, job_id: int, printer_id: int, remote_name: str) -> None:
-        self._write(
+    def mark_job_started(self, job_id: int, printer_id: int, remote_name: str) -> bool:
+        return bool(self._change(
             "UPDATE jobs SET status = 'printing', printer_id = ?, remote_name = ?, "
-            "started_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?",
+            "started_at = ?, attempts = attempts + 1, last_error = NULL "
+            "WHERE id = ? AND status = 'starting'",
             (printer_id, remote_name, time.time(), job_id),
-        )
+        ))
 
-    def mark_job_failed_to_start(self, job_id: int, error: str) -> None:
-        self._write(
-            "UPDATE jobs SET status = 'queued', printer_id = NULL, attempts = attempts + 1, "
-            "last_error = ? WHERE id = ?",
+    def mark_job_failed_to_start(self, job_id: int, error: str) -> bool:
+        return bool(self._change(
+            "UPDATE jobs SET status = 'queued', printer_id = NULL, started_at = NULL, "
+            "attempts = attempts + 1, last_error = ? WHERE id = ? AND status = 'starting'",
             (error[:500], job_id),
-        )
+        ))
 
-    def finish_job(self, job_id: int, status: str, error: str | None = None) -> None:
+    def finish_job(
+        self, job_id: int, status: str, error: str | None = None, grams: float | None = None
+    ) -> None:
         if status not in JOB_STATUSES:
             raise ValueError(f"unknown job status {status!r}")
         self._write(
-            "UPDATE jobs SET status = ?, finished_at = ?, last_error = COALESCE(?, last_error) "
-            "WHERE id = ?",
-            (status, time.time(), error, job_id),
+            "UPDATE jobs SET status = ?, finished_at = ?, last_error = COALESCE(?, last_error), "
+            "filament_grams = ? WHERE id = ?",
+            (status, time.time(), error, grams, job_id),
         )
 
     def requeue_job(self, job_id: int) -> None:
         self._write(
             "UPDATE jobs SET status = 'queued', printer_id = NULL, finished_at = NULL, "
-            "started_at = NULL WHERE id = ?",
+            "started_at = NULL, filament_grams = NULL WHERE id = ?",
             (job_id,),
         )
 
-    def set_job_target(self, job_id: int, printer_id: int | None) -> None:
-        self._write("UPDATE jobs SET target_printer_id = ? WHERE id = ?", (printer_id, job_id))
+    def set_job_target(self, job_id: int, printer_id: int | None, tag: str | None = None) -> None:
+        self._write(
+            "UPDATE jobs SET target_printer_id = ?, target_tag = ? WHERE id = ?",
+            (printer_id, tag, job_id),
+        )
+
+    def set_job_priority(self, job_id: int, priority: int) -> None:
+        self._write("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
 
     def move_job(self, job_id: int, before_job_id: int | None) -> None:
-        """Put a queued job before another one, or at the end when None."""
+        """Put a queued job before another one (taking its priority), or at the end when None."""
         if before_job_id is None:
             top = self._one("SELECT COALESCE(MAX(position), 0) AS p FROM jobs")
-            new_pos = (top["p"] if top else 0) + 1
-        else:
-            target = self._one("SELECT position FROM jobs WHERE id = ?", (before_job_id,))
-            if target is None:
-                raise KeyError(before_job_id)
-            prev = self._one(
-                "SELECT MAX(position) AS p FROM jobs WHERE status = 'queued' AND position < ? "
-                "AND id != ?",
-                (target["position"], job_id),
+            self._write(
+                "UPDATE jobs SET position = ? WHERE id = ?", ((top["p"] if top else 0) + 1, job_id)
             )
-            low = prev["p"] if prev and prev["p"] is not None else target["position"] - 1
-            new_pos = (low + target["position"]) / 2
-        self._write("UPDATE jobs SET position = ? WHERE id = ?", (new_pos, job_id))
+            return
+        target = self._one("SELECT position, priority FROM jobs WHERE id = ?", (before_job_id,))
+        if target is None:
+            raise KeyError(before_job_id)
+        prev = self._one(
+            "SELECT MAX(position) AS p FROM jobs WHERE status = 'queued' AND priority = ? "
+            "AND position < ? AND id != ?",
+            (target["priority"], target["position"], job_id),
+        )
+        low = prev["p"] if prev and prev["p"] is not None else target["position"] - 1
+        self._write(
+            "UPDATE jobs SET position = ?, priority = ? WHERE id = ?",
+            ((low + target["position"]) / 2, target["priority"], job_id),
+        )
 
-    def delete_job(self, job_id: int) -> None:
-        self._write("DELETE FROM jobs WHERE id = ?", (job_id,))
+    def delete_job(self, job_id: int) -> bool:
+        """Delete a job that is not on a printer; False when it is (or is gone)."""
+        return bool(self._change(
+            f"DELETE FROM jobs WHERE id = ? AND status NOT IN {IN_PROGRESS}",
+            (job_id,),
+        ))
 
     def clear_history(self) -> None:
-        self._write("DELETE FROM jobs WHERE status IN ('done', 'failed', 'cancelled')")
+        self._write(f"DELETE FROM jobs WHERE status IN {ENDED}")
 
     # Settings -----------------------------------------------------------
 

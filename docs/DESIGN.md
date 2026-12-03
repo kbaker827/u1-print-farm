@@ -48,33 +48,79 @@ Uploading a `.gcode` file reads the slicer metadata (estimated time,
 filament type, colour and use per toolhead, and the embedded thumbnail).
 Adding it to the queue with N copies creates N queue entries.
 
+Queued jobs are taken by priority (high, normal, low), then queue order.
+
 A job fits a printer when:
 
-- it has no target printer, or targets that printer, and
+- it has no target, targets that printer, or targets a group (tag) the
+  printer is in, and
 - for every toolhead the job uses, the printer has filament loaded in that
   slot and its material type matches (case-insensitive). If a printer reports
   no filament information at all, the material check is skipped. Material
   matching can be turned off in Settings.
 
-Colour is shown but not enforced.
+With colour matching on, each loaded colour must also be close to the
+sliced colour (RGB distance of 80 or less), so near shades count as the
+same.
 
 A job is claimed in the database (status `starting`) before its upload
 begins, so it can never be sent to two printers. Uploads run in the
 background, so a slow upload does not stop the other printers being polled.
 
-If an upload or start fails, the job goes back to the queue with the error
-and that printer is held back from dispatch for a minute. If the start
-command fails but the printer did start the file (for example, the reply
-timed out), the job counts as started.
+Each attempt at a job uploads a file with its own name,
+`u1farm_<job>-<attempt>-<stamp>_<name>.gcode`, so a retry never mistakes
+an old attempt's file for its own. The stamp comes from the job's creation
+time, so a job id reused after the history is cleared gets a new name too.
+
+When an upload or start fails, the farm works out what happened before
+deciding:
+
+- If the printer reports our file printing, the job counts as started.
+- If the file was uploaded and the start error is ambiguous (the request was
+  sent but no reply came), the job is marked started but unconfirmed. Normal
+  tracking then settles it: it finishes if the file runs, or fails if the
+  file never shows up. It is never requeued, so it cannot print twice.
+- Otherwise the job goes back to the queue with the error, and that printer
+  is held back from dispatch for a minute. The bed-clear flag is restored
+  only if the printer answered and is idle.
+
+A claim left in `starting` (for example after a crash mid-dispatch) is
+released back to the queue.
 
 Whether a printer was printing is stored, so a print that ends while the
 printer is unreachable or the farm is stopped still clears the bed-clear
 flag. A farm job is only finished on a state that belongs to its own file;
 if the file never shows up on the printer within 10 minutes, the job fails.
 
+If a printer comes back after being unseen for over a minute, the farm
+compares Moonraker's last job start time with when it last saw the printer.
+A job that started in the gap clears the bed-clear flag, so a print the
+farm never saw still needs a person to clear the bed. If the printer's
+history cannot be read, the flag is cleared anyway. The check runs before
+the printer's new status is published, so no dispatch can see it ready in
+the meantime. Disabling or re-enabling a printer, or changing its address,
+also clears the flag, and so does upgrading from 0.1.0 (once).
+
 When a farm job ends (or a start fails after the upload), the farm deletes
-its `u1farm_<job>_<name>.gcode` file from the printer, so the U1's storage
+its `u1farm_…` file from the printer, so the U1's storage
 does not fill up. Files the farm did not upload are never touched.
+
+## Events and integrations
+
+Every farm event (job done, failed or cancelled, dispatch error, printer
+error or offline, any print ending) is logged and passed to listeners with
+the job, the printer and the filament used per toolhead:
+
+- **Notifier** posts the events the user picked to ntfy, Discord or
+  webhooks, in the background.
+- **Spoolman** takes the grams used off the spool set for each toolhead.
+  Failed and cancelled jobs count the fraction that printed.
+
+The farm also answers the OctoPrint upload API (`/api/version`,
+`/api/files/local`) so slicers can send files, and serves `/api/stats`,
+`/api/summary` and Prometheus `/metrics`. Discovery probes private IPv4
+networks (at most a /22) on ports 80 and 7125 for Moonraker and checks for
+the U1's four filament slots.
 
 ## Access
 
@@ -83,6 +129,8 @@ are served (this blocks DNS rebinding), and API requests from another site's
 page (a different `Origin`) are refused.
 
 With a token, the dashboard sends it only in the `Authorization` header.
+Slicers may send it as `X-Api-Key`. `/metrics` and the OctoPrint routes
+are protected the same way as `/api`.
 Images are fetched the same way and shown as blob URLs, so the token never
 appears in a URL, browser history or a proxy log. A `?token=` query is not
 accepted.
@@ -96,5 +144,6 @@ WebSocket and serves `/server/files/camera/monitor.jpg`.
 ## Not in scope (yet)
 
 - Slicing, or 3MF files (slice first, upload G-code).
-- Spoolman integration.
+- Printer control beyond pause, resume, cancel and emergency stop (no
+  jogging or temperature setting).
 - User accounts beyond one shared access token.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -23,19 +24,39 @@ POLL_INTERVAL = 3.0
 DISPATCH_HOLD_SECONDS = 60.0
 # How long a sent job may take to show up on the printer before it counts as failed
 START_TIMEOUT_SECONDS = 600.0
+# A printer unseen for longer than this is checked for prints the farm missed
+UNSEEN_GAP_SECONDS = 60.0
+LAST_SEEN_WRITE_SECONDS = 30.0
 MAX_EVENTS = 200
 END_STATE_TO_JOB = {"complete": "done", "cancelled": "cancelled", "error": "failed"}
 
 ClientFactory = Callable[[dict[str, Any]], MoonrakerClient]
+Listener = Callable[[dict[str, Any]], None]
 
 
 def default_client_factory(printer: dict[str, Any]) -> MoonrakerClient:
     return MoonrakerClient(printer["host"], printer["port"], printer.get("api_key"))
 
 
-def remote_file_name(job_id: int, name: str) -> str:
+def remote_file_name(job_id: int, attempt: int, name: str, created: float = 0.0) -> str:
+    """The job's file name on the printer; unique per attempt, so an old status never matches.
+
+    A stamp from the job's creation time keeps a reused job id (after the
+    history is cleared) from matching an old job's file.
+    """
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem).strip("._") or "job"
-    return f"u1farm_{job_id}_{stem[:60]}.gcode"
+    stamp = f"{int(created * 10) & 0xFFFF:04x}"
+    return f"u1farm_{job_id}-{attempt}-{stamp}_{stem[:60]}.gcode"
+
+
+def filament_used(job: dict[str, Any], fraction: float) -> dict[int, float]:
+    """Grams per toolhead for the part of the job that printed."""
+    used = {}
+    for tool in job.get("meta", {}).get("tools", []):
+        grams = tool.get("grams")
+        if isinstance(grams, (int, float)) and grams > 0:
+            used[int(tool.get("index", 0))] = round(grams * fraction, 2)
+    return used
 
 
 class Farm:
@@ -51,13 +72,18 @@ class Farm:
         self._client_factory = client_factory
         self._poll_interval = poll_interval
         self._clients: dict[int, tuple[tuple, MoonrakerClient]] = {}
+        self._retired: list[MoonrakerClient] = []
         self._status: dict[int, PrinterStatus] = {}
+        self._state: dict[int, str] = {}
+        self._checked_gap: set[int] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._hold_until: dict[int, float] = {}
         self._dispatching: set[int] = set()
         self._dispatch_lock = asyncio.Lock()
         self._background: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
         self.events: deque[dict[str, Any]] = deque(maxlen=MAX_EVENTS)
+        self.listeners: list[Listener] = []
 
     # Lifecycle ----------------------------------------------------------
 
@@ -65,19 +91,19 @@ class Farm:
         # Jobs claimed when the farm last stopped may or may not have started;
         # tracking decides once the printer reports in.
         self.db.recover_claimed_jobs()
+        self._loop = asyncio.get_running_loop()
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
         if self._task:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
         await self.wait_for_background()
         for _, client in self._clients.values():
             await client.close()
         self._clients.clear()
+        await self._close_retired()
 
     async def _run(self) -> None:
         while True:
@@ -87,11 +113,16 @@ class Farm:
                 _LOGGER.exception("farm tick failed")
             await asyncio.sleep(self._poll_interval)
 
-    def log(self, kind: str, message: str, printer_id: int | None = None) -> None:
-        self.events.appendleft(
-            {"time": time.time(), "kind": kind, "message": message, "printer_id": printer_id}
-        )
+    def log(self, kind: str, message: str, printer_id: int | None = None, **data: Any) -> None:
+        """Record an event and tell the listeners (notifications, Spoolman)."""
+        event = {"time": time.time(), "kind": kind, "message": message, "printer_id": printer_id}
+        self.events.appendleft(event)
         _LOGGER.info("%s: %s", kind, message)
+        for listener in list(self.listeners):
+            try:
+                listener({**event, **data})
+            except Exception:  # a broken listener must not stop the farm
+                _LOGGER.exception("event listener failed for %s", kind)
 
     # Clients ------------------------------------------------------------
 
@@ -101,7 +132,7 @@ class Farm:
         if cached and cached[0] == key:
             return cached[1]
         if cached:
-            asyncio.ensure_future(cached[1].close())
+            self._retired.append(cached[1])  # an upload may still be using it
         client = self._client_factory(printer)
         self._clients[printer["id"]] = (key, client)
         return client
@@ -109,9 +140,18 @@ class Farm:
     def forget_printer(self, printer_id: int) -> None:
         cached = self._clients.pop(printer_id, None)
         if cached:
-            asyncio.ensure_future(cached[1].close())
-        self._status.pop(printer_id, None)
-        self._hold_until.pop(printer_id, None)
+            self._retired.append(cached[1])
+        for table in (self._status, self._state, self._hold_until):
+            table.pop(printer_id, None)
+        self._checked_gap.discard(printer_id)
+
+    async def _close_retired(self) -> None:
+        retired, self._retired = self._retired, []
+        for client in retired:
+            try:
+                await client.close()
+            except Exception:
+                _LOGGER.exception("closing a printer client failed")
 
     def status(self, printer_id: int) -> PrinterStatus:
         return self._status.get(printer_id, OFFLINE)
@@ -119,14 +159,35 @@ class Farm:
     # Polling ------------------------------------------------------------
 
     async def tick(self) -> None:
+        if self._retired and not self._dispatching:
+            await self._close_retired()
+        self._release_stuck_claims()
         # A disabled printer is still watched until its farm print is over
         printers = [
             p for p in self.db.list_printers()
             if p["enabled"] or self.db.active_job_for(p["id"]) is not None
         ]
-        await asyncio.gather(*(self._poll(p) for p in printers))
+        # A printer that is not polled is not watched: forget what was seen, so
+        # when it is polled again it starts offline and gets the unseen-gap check
+        polled = {p["id"] for p in printers}
+        for pid in [pid for pid in self._status if pid not in polled]:
+            self._status.pop(pid, None)
+            self._state.pop(pid, None)
+            self._checked_gap.discard(pid)
+        results = await asyncio.gather(*(self._poll(p) for p in printers), return_exceptions=True)
+        for printer, result in zip(printers, results, strict=True):
+            if isinstance(result, BaseException):
+                _LOGGER.error("polling %s failed", printer["name"], exc_info=result)
         if self.db.settings()["auto_dispatch"]:
             await self.dispatch()
+
+    def _release_stuck_claims(self) -> None:
+        """A claimed job whose send is no longer running goes back to the queue."""
+        for job in self.db.active_jobs():
+            stuck = job["status"] == "starting" and job["printer_id"] not in self._dispatching
+            if stuck and self.db.mark_job_failed_to_start(job["id"], "sending was interrupted"):
+                self.log("dispatch_error", f"{job['file_name']}: sending was interrupted",
+                         job["printer_id"])
 
     async def _poll(self, printer: dict[str, Any]) -> None:
         pid = printer["id"]
@@ -134,9 +195,60 @@ class Farm:
             new = await self.client(printer).query_status()
         except PrinterError as err:
             new = replace(OFFLINE, error=str(err))
+        except Exception as err:  # a bad reply from one printer must not stop the farm
+            _LOGGER.exception("unexpected error polling %s", printer["name"])
+            new = replace(OFFLINE, error=f"unexpected reply: {err.__class__.__name__}")
+        if new.online and pid not in self._checked_gap:
+            # Before the status is published, so no dispatch sees the printer
+            # ready while the check is still running
+            await self._check_unseen_gap(printer)
+            self._checked_gap.add(pid)
         self._status[pid] = new
-        if new.online:
-            self._track_print(printer, new)
+        self._note_state(printer, new)
+        if not new.online:
+            self._checked_gap.discard(pid)
+            return
+        self._track_print(self.db.get_printer(pid) or printer, new)
+        self._touch_last_seen(printer)
+
+    def _note_state(self, printer: dict[str, Any], new: PrinterStatus) -> None:
+        """Log a printer going into error or offline (these can be notified)."""
+        pid = printer["id"]
+        state = farm_state(new, bool(printer["bed_clear"]))
+        previous = self._state.get(pid)
+        self._state[pid] = state
+        if previous is None or previous == state:
+            return
+        if state == "error":
+            self.log("printer_error", f"{printer['name']}: {new.message or new.klippy_state}", pid)
+        elif state == "offline" and previous != "error":
+            self.log("printer_offline", f"{printer['name']}: offline ({new.error or 'no reply'})", pid)
+
+    def _touch_last_seen(self, printer: dict[str, Any]) -> None:
+        now = time.time()
+        if now - (printer.get("last_seen") or 0) >= LAST_SEEN_WRITE_SECONDS:
+            self.db.set_last_seen(printer["id"], now)
+
+    async def _check_unseen_gap(self, printer: dict[str, Any]) -> None:
+        """After a gap, find prints that began and ended while the farm was not looking."""
+        last_seen = printer.get("last_seen")
+        if not printer["bed_clear"] or not last_seen:
+            return
+        gap = time.time() - last_seen
+        if gap < UNSEEN_GAP_SECONDS:
+            return
+        pid = printer["id"]
+        try:
+            started = await self.client(printer).last_job_start()
+        except PrinterError:
+            # Cannot tell whether it printed meanwhile: a person must check
+            self.db.set_bed_clear(pid, False)
+            self.log("print_end", f"{printer['name']}: unseen for {int(gap // 60)} min, "
+                     "check the bed and mark it clear again", pid)
+            return
+        if started is not None and started >= last_seen - LAST_SEEN_WRITE_SECONDS:
+            self.db.set_bed_clear(pid, False)
+            self.log("print_end", f"{printer['name']}: printed while the farm was not watching", pid)
 
     def _track_print(self, printer: dict[str, Any], new: PrinterStatus) -> None:
         pid = printer["id"]
@@ -154,17 +266,24 @@ class Farm:
         if job is None or job["status"] != "printing" or active:
             return
         result = self._job_result(job, new, ended)
-        if result is None:
-            return
+        if result is not None:
+            self._finish(printer, job, new, result)
+
+    def _finish(self, printer: dict[str, Any], job: dict[str, Any], new: PrinterStatus,
+                result: str) -> None:
+        pid = printer["id"]
+        ours = new.filename == job["remote_name"]
         error = None
         if result == "failed":
-            error = new.message or ("the printer did not start the job"
-                                    if new.filename != job["remote_name"] else None)
-        self.db.finish_job(job["id"], result, error)
+            error = new.message or (None if ours else "the printer did not start the job")
+        fraction = 1.0 if result == "done" else (new.progress if ours else 0.0)
+        used = filament_used(job, fraction)
+        self.db.finish_job(job["id"], result, error, round(sum(used.values()), 2) if used else None)
         self.db.set_bed_clear(pid, False)
-        self.log("job_" + result, f"{job['file_name']} on {printer['name']}: {result}", pid)
+        self.log("job_" + result, f"{job['file_name']} on {printer['name']}: {result}", pid,
+                 job=job, printer=printer, tool_grams=used)
         if job["remote_name"]:
-            self._spawn(self._remove_remote(printer, job["remote_name"]))
+            self.spawn(self._remove_remote(printer, job["remote_name"]))
 
     @staticmethod
     def _job_result(job: dict[str, Any], new: PrinterStatus, ended: bool) -> str | None:
@@ -199,27 +318,44 @@ class Farm:
     async def dispatch(self) -> None:
         """Claim a job for each ready printer and send it in the background."""
         async with self._dispatch_lock:
-            match_materials = self.db.settings()["match_materials"]
+            settings = self.db.settings()
             queue = self.db.queued_jobs()
             for printer in self.db.list_printers():
                 if not queue or not self._can_take_job(printer):
                     continue
                 status = self.status(printer["id"])
-                job = next(
-                    (j for j in queue if job_fits(j, printer["id"], status, match_materials)), None
-                )
-                if job is None:
-                    continue
-                queue.remove(job)
-                # Claim the job and the bed in the database before any upload,
-                # so no other dispatch can pick either of them.
-                self.db.claim_job(job["id"], printer["id"], remote_file_name(job["id"], job["file_name"]))
-                self.db.set_bed_clear(printer["id"], False)
-                self._dispatching.add(printer["id"])
-                self._spawn(self._send(printer, job))
+                fits = [
+                    j for j in queue
+                    if job_fits(j, printer, status, settings["match_materials"],
+                                settings["match_colors"])
+                ]
+                for job in fits:
+                    queue.remove(job)
+                    remote = remote_file_name(job["id"], job["attempts"] + 1, job["file_name"],
+                                              job["created_at"])
+                    # Claim the job and the bed in the database before any upload,
+                    # so no other dispatch can pick either of them. A job deleted
+                    # since the queue was read cannot be claimed: try the next one.
+                    if self.db.claim_job(job["id"], printer["id"], remote):
+                        self.db.set_bed_clear(printer["id"], False)
+                        self._dispatching.add(printer["id"])
+                        self.spawn(self._send(printer, {**job, "remote_name": remote}))
+                        break
 
-    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
-        """Run an upload or clean-up without holding up polling."""
+    def spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run work (an upload, a clean-up, a notification) without holding up polling."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # called from a worker thread (a sync API route)
+            if self._loop is None or self._loop.is_closed():
+                coro.close()
+                _LOGGER.warning("background work dropped: the farm is not running")
+                return
+            self._loop.call_soon_threadsafe(self._spawn_now, coro)
+            return
+        self._spawn_now(coro)
+
+    def _spawn_now(self, coro: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(coro)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
@@ -236,17 +372,15 @@ class Farm:
             self.log("cleanup_error", f"{printer['name']}: could not delete {remote}: {err}",
                      printer["id"])
 
-    async def _started_anyway(self, client: MoonrakerClient, remote: str) -> bool:
-        """After a failed start command: did the printer start the file anyway?"""
+    async def _status_after_error(self, client: MoonrakerClient) -> PrinterStatus | None:
         try:
-            status = await client.query_status()
-        except PrinterError:
-            return False
-        return status.filename == remote and status.print_state in ACTIVE_STATES
+            return await client.query_status()
+        except Exception:
+            return None
 
     async def _send(self, printer: dict[str, Any], job: dict[str, Any]) -> None:
         pid = printer["id"]
-        remote = remote_file_name(job["id"], job["file_name"])
+        remote = job["remote_name"]
         client = self.client(printer)
         uploaded = False
         try:
@@ -256,25 +390,48 @@ class Farm:
             await client.upload(self.files_dir / file_row["stored_name"], remote)
             uploaded = True
             await client.start_print(remote)
-        except (PrinterError, OSError) as err:
-            if uploaded and await self._started_anyway(client, remote):
-                self._mark_started(printer, job, remote)
-            else:
-                self.db.set_bed_clear(pid, True)
-                self.db.mark_job_failed_to_start(job["id"], str(err))
-                if uploaded:
-                    self._spawn(self._remove_remote(printer, remote))
-                self._hold_until[pid] = time.time() + DISPATCH_HOLD_SECONDS
-                self.log("dispatch_error", f"{job['file_name']} \u2192 {printer['name']}: {err}", pid)
+        except Exception as err:  # every failure must release the claim
+            await self._send_failed(printer, job, client, err, uploaded)
         else:
             self._mark_started(printer, job, remote)
-            try:  # show the new print now rather than at the next poll
-                self._status[pid] = await client.query_status()
-            except PrinterError:
-                pass
+            status = await self._status_after_error(client)
+            if status is not None:  # show the new print now rather than at the next poll
+                self._status[pid] = status
         finally:
             self._dispatching.discard(pid)
 
-    def _mark_started(self, printer: dict[str, Any], job: dict[str, Any], remote: str) -> None:
+    async def _send_failed(self, printer: dict[str, Any], job: dict[str, Any],
+                           client: MoonrakerClient, err: Exception, uploaded: bool) -> None:
+        pid = printer["id"]
+        remote = job["remote_name"]
+        known = isinstance(err, (PrinterError, OSError))
+        if not known:
+            _LOGGER.exception("sending %s to %s failed", job["file_name"], printer["name"])
+        status = await self._status_after_error(client) if uploaded else None
+        if status and status.filename == remote and status.print_state in ACTIVE_STATES:
+            self._mark_started(printer, job, remote)
+            return
+        if uploaded and (not known or getattr(err, "ambiguous", False)):
+            # The start command may have arrived: count the job as started and
+            # let tracking settle it, rather than risk printing it twice.
+            self._mark_started(printer, job, remote, unconfirmed=str(err))
+            return
+        self.db.mark_job_failed_to_start(job["id"], str(err))
+        # The printer refused the job, so its bed is as clear as before;
+        # unless something else is printing or it did not answer.
+        busy = status is not None and status.print_state in ACTIVE_STATES
+        if not busy and (status is not None or not uploaded):
+            self.db.set_bed_clear(pid, True)
+        if uploaded:
+            self.spawn(self._remove_remote(printer, remote))
+        self._hold_until[pid] = time.time() + DISPATCH_HOLD_SECONDS
+        self.log("dispatch_error", f"{job['file_name']} → {printer['name']}: {err}", pid)
+
+    def _mark_started(self, printer: dict[str, Any], job: dict[str, Any], remote: str,
+                      unconfirmed: str | None = None) -> None:
         self.db.mark_job_started(job["id"], printer["id"], remote)
-        self.log("dispatched", f"{job['file_name']} \u2192 {printer['name']}", printer["id"])
+        if unconfirmed:
+            self.log("dispatch_unconfirmed", f"{job['file_name']} → {printer['name']}: "
+                     f"no answer to the start command ({unconfirmed}); watching for it", printer["id"])
+        else:
+            self.log("dispatched", f"{job['file_name']} → {printer['name']}", printer["id"])

@@ -30,15 +30,22 @@ open the dashboard from any browser on your network.
 - **Live dashboard**: state, progress, layer, time left, bed and all four
   nozzle temperatures, and the filament type and colour in each of the U1's
   four toolheads.
-- **Job queue**: drag-and-drop ordering, N copies at once, pin a job to one
-  printer or let it go to any printer.
+- **Job queue**: drag-and-drop ordering, N copies at once, high/normal/low
+  priority, and send a job to one printer, to a group of printers, or to any.
+- **Send from the slicer**: the farm speaks the OctoPrint upload API, so
+  "Upload and print" in Snapmaker Orca puts the file in the queue.
 - **Auto-dispatch**: when a printer is idle and its bed is marked clear, the
   next job that fits is uploaded and started.
 - **Filament matching**: a job only goes to a printer whose loaded filament
-  type matches each toolhead the job uses. Reads the slicer's settings from
-  the G-code (Snapmaker Orca, OrcaSlicer, PrusaSlicer and similar).
+  type matches each toolhead the job uses, and optionally whose colours are
+  close too. Reads the slicer's settings from the G-code (Snapmaker Orca,
+  OrcaSlicer, PrusaSlicer and similar).
 - **Bed-clear interlock**: a printer never starts a new job until someone
-  confirms that the last print was removed.
+  confirms that the last print was removed. **Mark beds clear** confirms
+  all waiting printers at once.
+- **Groups**: tag printers (for example by bay or material) and filter the
+  dashboard by group.
+- **Find printers**: scans the local network for U1s.
 - **Controls**: pause, resume, cancel and emergency stop.
 - **Camera**: snapshots from the printer's camera. Works with stock firmware
   (`monitor.jpg`) and with Extended Firmware (`/webcam/`).
@@ -46,6 +53,12 @@ open the dashboard from any browser on your network.
   when their job ends.
 - **Library and history**: thumbnails from the G-code, estimated times, and
   a history of finished, failed and cancelled prints with "print again".
+- **Statistics**: jobs, success rate, printing time, utilisation and
+  filament, per day and per printer.
+- **Notifications**: ntfy, Discord or any webhook when a job ends, fails or
+  a printer has a problem.
+- **Spoolman**: filament used by each job is taken off the right spools.
+- **Prometheus and Home Assistant**: `/metrics` and `/api/summary`.
 
 ## Download
 
@@ -74,8 +87,11 @@ docker run -d --name u1farm --restart unless-stopped -p 8420:8420 \
   ghcr.io/kbaker827/u1-print-farm:latest
 ```
 
-Or set the token in [docker-compose.yml](docker-compose.yml) and run
-`docker compose up -d`.
+Or use [docker-compose.yml](docker-compose.yml): put
+`U1FARM_TOKEN=a-long-random-secret` in a `.env` file next to it and run
+`docker compose up -d`. Printer discovery cannot see your LAN from inside
+Docker's default network, so enter the printers' network (such as
+`192.168.1.0/24`) in **Find printers**.
 
 ### With Python (any OS, including Intel Macs)
 
@@ -88,9 +104,10 @@ u1farm --open
 
 ## Use it
 
-1. **Add printers.** Click **+ Printer** and enter each U1's IP address
-   (shown on the printer under Settings → Network). The port is 80 unless you
-   changed it. Leave the API key empty unless you set one in Moonraker.
+1. **Add printers.** Click **Find printers**, or **+ Printer** and enter each
+   U1's IP address (shown on the printer under Settings → Network). The port
+   is 80 unless you changed it. Leave the API key empty unless you set one in
+   Moonraker.
 2. **Upload G-code.** Slice in Snapmaker Orca as usual and export the
    `.gcode`. Drop it on the queue panel, then choose the number of copies and
    the printer.
@@ -98,9 +115,43 @@ u1farm --open
    Remove the part and click **Bed is clear**. The printer then takes the next
    job that fits.
 
-Turn **Auto-dispatch** off to stop sending new jobs. Prints that are already
+Jobs go out by priority, then in queue order. Turn **Auto-dispatch** off to stop sending new jobs. Prints that are already
 running are not affected. **Dispatch now** checks for ready printers
 immediately.
+
+## Send from your slicer
+
+In Snapmaker Orca (or OrcaSlicer, PrusaSlicer), add a physical printer:
+
+- **Host type**: OctoPrint
+- **Hostname**: the farm's address, such as `http://192.168.1.10:8420`
+- **API key**: the farm's access token (anything, if no token is set)
+
+"Upload" adds the file to the library; "Upload and print" also queues one
+copy for any printer. Settings in the dashboard shows the exact address.
+
+## Notifications and Home Assistant
+
+In **Settings → Notifications**, add one or more addresses:
+
+- **ntfy**: a topic URL such as `https://ntfy.sh/my-farm`.
+- **Discord**: a channel webhook URL.
+- **Webhook**: any URL. It gets a JSON `POST` with `event`, `message`,
+  `time`, `printer`, `printer_id`, `job_id` and `file`, so a Home Assistant webhook trigger
+  (`http://homeassistant:8123/api/webhook/<id>`) works.
+
+Pick which events to send and click **Send a test**.
+
+For Home Assistant sensors, a REST sensor can read `/api/summary` (printer
+counts by state, queue length). For Prometheus, scrape `/metrics`. Both need
+the access token as `Authorization: Bearer <token>` when one is set.
+
+## Spoolman
+
+Set the Spoolman address in **Settings**, then choose a spool for each
+toolhead in each printer's settings. When a farm job ends, the filament it
+used (from the slicer's estimate, scaled by how far a failed or cancelled
+print got) is taken off those spools.
 
 ## Network access
 
@@ -112,8 +163,12 @@ u1farm --host 0.0.0.0 --token "a-long-random-secret"
 ```
 
 The dashboard asks for the token once and keeps it in the browser. Every
-`/api` request needs it as `Authorization: Bearer <token>`. Do not expose U1
-Farm to the internet: it controls heaters and motors.
+`/api` request needs it as `Authorization: Bearer <token>` (or
+`X-Api-Key: <token>`, as slicers send it). Do not expose U1
+Farm to the internet: it controls heaters and motors. Anyone with the
+token can also make the farm send requests to addresses they choose (the
+notification test and Spoolman), so only give it to people you trust with
+the farm.
 
 | Option       | Variable       | Default        |
 |--------------|----------------|----------------|

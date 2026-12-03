@@ -76,6 +76,9 @@ def test_material_check_skipped_without_filament_info():
 def test_job_fits_respects_target_and_setting():
     status = sim_status()
     job = {"target_printer_id": None, "meta": {"tools": [{"index": 0, "material": "ABS"}]}}
-    assert not job_fits(job, 1, status, match_materials=True)
-    assert job_fits(job, 1, status, match_materials=False)
-    assert not job_fits({**job, "target_printer_id": 2}, 1, status, match_materials=False)
+    printer = {"id": 1, "tags": ["left"]}
+    assert not job_fits(job, printer, status, match_materials=True)
+    assert job_fits(job, printer, status, match_materials=False)
+    assert not job_fits({**job, "target_printer_id": 2}, printer, status, match_materials=False)
+    assert job_fits({**job, "target_tag": "left"}, printer, status, match_materials=False)
+    assert not job_fits({**job, "target_tag": "right"}, printer, status, match_materials=False)

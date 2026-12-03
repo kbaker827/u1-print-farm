@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.2.0
+
+Fixes from a full bug check, and eight new features.
+
+### Downloads
+
+| System | File | How to run |
+|---|---|---|
+| Windows 10/11 (64-bit) | `u1farm-0.2.0-windows-x64.zip` | Unzip and double-click `u1farm.exe`. |
+| macOS (Apple silicon) | `u1farm-0.2.0-macos-arm64.tar.gz` | Run `xattr -d com.apple.quarantine u1farm` once, then `./u1farm`. |
+| Linux (x64) | `u1farm-0.2.0-linux-x64.tar.gz` | `./u1farm --open` |
+| Linux (arm64, Raspberry Pi 4/5 64-bit) | `u1farm-0.2.0-linux-arm64.tar.gz` | `./u1farm --host 0.0.0.0 --token <secret>` |
+| Docker (amd64 + arm64) | `ghcr.io/kbaker827/u1-print-farm:0.2.0` | See `docker-compose.yml` |
+| Python 3.11+ (any OS) | `u1farm-0.2.0-py3-none-any.whl` | `pip install u1farm-0.2.0-py3-none-any.whl` |
+
+A v0.1.0 data folder is upgraded on first start. Check downloads against
+`SHA256SUMS.txt`.
+
+### New
+
+- **Send from the slicer**: U1 Farm answers the OctoPrint upload API. In
+  Snapmaker Orca, add a physical printer with host type OctoPrint, the farm's
+  address and the access token as API key; "Upload and print" queues the file.
+- **Notifications** to ntfy, Discord or any webhook (JSON, so Home Assistant
+  webhook triggers work), with a choice of events and a test button.
+- **Printer groups** (tags): filter the dashboard by group and send a job to
+  "any printer in group X". **Mark beds clear** clears every waiting printer
+  at once.
+- **Job priority** (high, normal, low) and optional **colour matching**: a job
+  only goes to a printer whose loaded colours are close to the sliced ones.
+- **Statistics**: jobs, success rate, printing time, utilisation and filament
+  per day and per printer, for 7, 30 or 90 days.
+- **Spoolman**: pick a spool for each toolhead; finished jobs take their
+  filament off those spools.
+- **Find printers**: scans the local network (or a network you enter, up to a
+  /22) for U1s and adds them in one click.
+- **Prometheus metrics** at `/metrics` and a small JSON summary at
+  `/api/summary` for Home Assistant REST sensors.
+
+### Fixed
+
+- A job could be printed twice when the start command timed out but the
+  printer had started it. Each attempt now has its own file name, and an
+  unconfirmed start is settled by watching the printer instead of requeueing.
+- A print that ended while the farm could not see the printer (offline or
+  the farm stopped) could leave its bed marked clear.
+- Two dispatches could claim the same job, and a claim could be left stuck in
+  "starting" after a crash.
+- Removing a printer left its running job and its pinned queued jobs behind.
+- Odd or malformed printer replies (NaN temperatures, wrong types) could stop
+  polling of that printer.
+- Changing a printer's address kept using the old connection.
+- Uploads larger than the limit were read in full before being refused.
+- `/metrics` and the OctoPrint API follow the same token and Origin rules as
+  `/api`.
+- Dashboard: polling loops could double after a token change; a stale reply
+  could overwrite a newer one; cards no longer redraw under the pointer while
+  you click them; dropping several files queues them together; the token
+  dialog checks the token before keeping it and can no longer be dismissed;
+  thumbnails are cached and pruned; the page no longer scrolls sideways on
+  narrow screens; no web fonts are loaded from outside.
+- `docker-compose.yml` no longer ships a default token: set `U1FARM_TOKEN` in
+  `.env`.
+- IPv6 listen addresses open the right dashboard URL.
+- A printer that was disabled, re-enabled or moved to another address must
+  have its bed confirmed clear again, since the farm could not see it.
+
+### Upgrading from 0.1.0
+
+Every printer's bed must be marked clear once after the upgrade: the farm
+cannot know what was printed while it was on the old version.
+
+### Known limits
+
+- Tested against simulated printers only; not yet on real U1 hardware.
+  Watch your first prints.
+- No Intel macOS build. On an Intel Mac, use the Python package.
+
 ## 0.1.0
 
 First release.

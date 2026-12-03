@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -68,7 +69,17 @@ OFFLINE = PrinterStatus()
 
 
 def _num(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _heater(obj: Any) -> Heater:
@@ -108,12 +119,14 @@ def _slots(config: Any) -> tuple[FilamentSlot, ...]:
     )
 
 
-def parse_status(status: dict[str, Any]) -> PrinterStatus:
-    webhooks = status.get("webhooks") or {}
-    stats = status.get("print_stats") or {}
-    info = stats.get("info") or {}
-    display = status.get("display_status") or {}
-    sdcard = status.get("virtual_sdcard") or {}
+def parse_status(status: Any) -> PrinterStatus:
+    """Parse a status reply; malformed parts are treated as unknown, never raised."""
+    status = _dict(status)
+    webhooks = _dict(status.get("webhooks"))
+    stats = _dict(status.get("print_stats"))
+    info = _dict(stats.get("info"))
+    display = _dict(status.get("display_status"))
+    sdcard = _dict(status.get("virtual_sdcard"))
     progress = _num(display.get("progress")) or _num(sdcard.get("progress")) or 0.0
 
     def layer(key: str) -> int | None:
@@ -122,14 +135,14 @@ def parse_status(status: dict[str, Any]) -> PrinterStatus:
 
     return PrinterStatus(
         online=True,
-        klippy_state=webhooks.get("state"),
-        print_state=stats.get("state"),
-        filename=stats.get("filename") or None,
+        klippy_state=_text(webhooks.get("state")),
+        print_state=_text(stats.get("state")),
+        filename=_text(stats.get("filename")),
         progress=max(0.0, min(1.0, progress)),
         print_seconds=_num(stats.get("print_duration")) or 0.0,
         current_layer=layer("current_layer"),
         total_layers=layer("total_layer"),
-        message=display.get("message") or stats.get("message") or None,
+        message=_text(display.get("message")) or _text(stats.get("message")),
         bed=_heater(status.get("heater_bed")),
         nozzles=tuple(_heater(status.get(k)) for k in EXTRUDER_KEYS if k in status),
         slots=_slots(status.get("print_task_config")),

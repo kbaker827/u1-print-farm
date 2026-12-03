@@ -18,6 +18,8 @@ _LOGGER = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 8.0
 UPLOAD_TIMEOUT = 600.0
+# Starting a print can make Klipper busy for a while before it answers
+START_TIMEOUT = 60.0
 SNAPSHOT_PATH = "/webcam/snapshot.jpg"
 MONITOR_PATH = "/server/files/camera/monitor.jpg"
 MONITOR_WAIT_SECONDS = 6.0
@@ -25,7 +27,19 @@ MONITOR_FRESH_SECONDS = 10.0
 
 
 class PrinterError(Exception):
-    """The printer refused a request or could not be reached."""
+    """The printer refused a request or could not be reached.
+
+    ``status_code`` is the HTTP status when the printer answered with an error.
+    ``ambiguous`` is True when the request was sent but no answer came back
+    (a timeout or a dropped connection): it may or may not have taken effect.
+    """
+
+    def __init__(
+        self, message: str, status_code: int | None = None, ambiguous: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.ambiguous = ambiguous
 
 
 class MoonrakerClient:
@@ -35,12 +49,13 @@ class MoonrakerClient:
         port: int = 80,
         api_key: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        timeout: float = REQUEST_TIMEOUT,
     ) -> None:
         self.host = host
         self.port = port
         headers = {"X-Api-Key": api_key} if api_key else {}
         self._http = httpx.AsyncClient(
-            base_url=self.base_url, headers=headers, timeout=REQUEST_TIMEOUT, transport=transport
+            base_url=self.base_url, headers=headers, timeout=timeout, transport=transport
         )
         self._api_key = api_key
 
@@ -56,14 +71,17 @@ class MoonrakerClient:
         try:
             resp = await self._http.request(method, path, **kwargs)
         except httpx.HTTPError as err:
-            raise PrinterError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+            never_sent = isinstance(err, (httpx.ConnectError, httpx.ConnectTimeout))
+            raise PrinterError(
+                f"{self.host}: {err.__class__.__name__}: {err}", ambiguous=not never_sent
+            ) from err
         if resp.status_code >= 400:
             detail = resp.text[:200]
             try:
                 detail = resp.json()["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 pass
-            raise PrinterError(f"{self.host}: HTTP {resp.status_code}: {detail}")
+            raise PrinterError(f"{self.host}: HTTP {resp.status_code}: {detail}", resp.status_code)
         return resp
 
     async def query_status(self) -> PrinterStatus:
@@ -72,8 +90,31 @@ class MoonrakerClient:
         try:
             status = resp.json()["result"]["status"]
         except (ValueError, KeyError, TypeError) as err:
-            raise PrinterError(f"{self.host}: unexpected status reply") from err
+            raise PrinterError(f"{self.host}: unexpected status reply", resp.status_code) from err
         return parse_status(status)
+
+    async def server_info(self) -> dict:
+        """Moonraker's /server/info result (used to recognise a printer)."""
+        resp = await self._request("GET", "/server/info")
+        try:
+            result = resp.json()["result"]
+        except (ValueError, KeyError, TypeError) as err:
+            raise PrinterError(f"{self.host}: not a Moonraker reply", resp.status_code) from err
+        if not isinstance(result, dict):
+            raise PrinterError(f"{self.host}: not a Moonraker reply", resp.status_code)
+        return result
+
+    async def last_job_start(self) -> float | None:
+        """When the newest print in the printer's history began (None if it has none)."""
+        resp = await self._request("GET", "/server/history/list", params={"limit": 1, "order": "desc"})
+        try:
+            jobs = resp.json()["result"]["jobs"]
+        except (ValueError, KeyError, TypeError) as err:
+            raise PrinterError(f"{self.host}: unexpected history reply", resp.status_code) from err
+        if not jobs or not isinstance(jobs[0], dict):
+            return None
+        start = jobs[0].get("start_time")
+        return float(start) if isinstance(start, (int, float)) else None
 
     async def upload(self, path: Path, remote_name: str) -> None:
         with path.open("rb") as fh:
@@ -94,7 +135,9 @@ class MoonrakerClient:
                 raise
 
     async def start_print(self, remote_name: str) -> None:
-        await self._request("POST", "/printer/print/start", params={"filename": remote_name})
+        await self._request(
+            "POST", "/printer/print/start", params={"filename": remote_name}, timeout=START_TIMEOUT
+        )
 
     async def pause(self) -> None:
         await self._request("POST", "/printer/print/pause")
@@ -129,7 +172,11 @@ class MoonrakerClient:
         if not modified:
             return None
         try:
-            return time.time() - parsedate_to_datetime(modified).timestamp()
+            # Compare with the printer's own clock when it sends one, so a
+            # printer whose clock is off still counts its frames as fresh
+            served = resp.headers.get("date")
+            now = parsedate_to_datetime(served).timestamp() if served else time.time()
+            return now - parsedate_to_datetime(modified).timestamp()
         except (TypeError, ValueError):
             return None
 
@@ -164,5 +211,5 @@ class MoonrakerClient:
                 url, additional_headers=headers, open_timeout=REQUEST_TIMEOUT
             ) as ws:
                 await ws.send(json.dumps(message))
-        except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as err:
+        except (TimeoutError, OSError, websockets.WebSocketException) as err:
             raise PrinterError(f"{self.host}: camera WebSocket failed: {err}") from err

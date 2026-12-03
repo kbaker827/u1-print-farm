@@ -24,7 +24,8 @@ def upload(client: TestClient, name: str = "part.gcode", text: str | None = None
 def test_dashboard_is_served(client: TestClient):
     resp = client.get("/")
     assert resp.status_code == 200 and "U1 Farm" in resp.text
-    assert client.get("/app.js").status_code == 200
+    script = client.get("/js/main.js")
+    assert script.status_code == 200 and "javascript" in script.headers["content-type"]
     assert client.get("/api/info").json()["token_required"] is False
 
 
@@ -126,7 +127,8 @@ def test_action_on_unreachable_printer_is_502(client: TestClient):
 
 def test_settings(client: TestClient):
     assert client.patch("/api/settings", json={"match_materials": False}).json()["match_materials"] is False
-    assert client.get("/api/settings").json() == {"auto_dispatch": True, "match_materials": False}
+    settings = client.get("/api/settings").json()
+    assert settings["auto_dispatch"] is True and settings["match_materials"] is False
     assert client.post("/api/dispatch").status_code == 200
 
 

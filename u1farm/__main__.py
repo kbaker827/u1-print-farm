@@ -32,6 +32,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def dashboard_url(host: str, port: int) -> str:
+    """The address to open in a browser for a listen address."""
+    if host in ("0.0.0.0", "::", ""):  # noqa: S104 - a comparison, not a bind
+        host = "127.0.0.1"
+    if ":" in host:
+        host = f"[{host.strip('[]')}]"
+    return f"http://{host}:{port}/"
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -41,7 +50,7 @@ def main(argv: list[str] | None = None) -> None:
             "or set U1FARM_TOKEN."
         )
     app = create_app(args.data_dir.expanduser(), token=args.token)
-    url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}/"
+    url = dashboard_url(args.host, args.port)
     if args.open:
         threading.Timer(1.5, webbrowser.open, (url,)).start()
     logging.getLogger(__name__).info("U1 Farm %s on %s (data in %s)", __version__, url, args.data_dir)

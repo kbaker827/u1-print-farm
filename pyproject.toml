@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "u1farm"
-version = "0.1.0"
+version = "0.2.0"
 description = "Print farm manager for Snapmaker U1 printers: live dashboard, job queue and automatic dispatch"
 readme = "README.md"
 license = { text = "MIT" }
@@ -14,7 +14,7 @@ dependencies = [
     "uvicorn>=0.27",
     "httpx>=0.27",
     "python-multipart>=0.0.9",
-    "websockets>=12",
+    "websockets>=14",
 ]
 
 [project.optional-dependencies]
@@ -32,3 +32,17 @@ u1farm = ["static/*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
+# S101: asserts in tests; SIM105: try/except/pass reads fine; RUF001-3: typographic characters
+ignore = ["E501", "S101", "SIM105", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "B"]
+# SQL text there is built only from constants and whitelisted column names
+"u1farm/db.py" = ["S608"]

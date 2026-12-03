@@ -5,9 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>U1 Farm</title>
   <link rel="icon" href="logo-mark.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
   <link rel="stylesheet" href="app.css">
+  <script type="module" src="js/main.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -33,13 +32,21 @@
     <section class="floor" aria-labelledby="floor-heading">
       <div class="section-head">
         <h2 id="floor-heading">Printers</h2>
-        <div class="filters" role="tablist" id="filters"></div>
+        <div class="floor-tools">
+          <button class="btn small go" type="button" id="clear-all" hidden>Mark beds clear</button>
+          <div class="filters" role="group" aria-label="Show printers" id="filters"></div>
+          <select id="group-filter" class="small" aria-label="Printer group" hidden></select>
+        </div>
       </div>
       <div class="printer-grid" id="printer-grid"></div>
+      <p class="muted" id="no-match" hidden>No printers match this filter.</p>
       <div class="empty" id="no-printers" hidden>
         <h3>No printers yet</h3>
-        <p>Add each U1 by its IP address. Find it on the printer's screen under Settings → Network.</p>
-        <button class="btn" type="button" data-open="add-printer">Add your first printer</button>
+        <p>Find the U1s on your network, or add each one by its IP address (on the printer's screen under Settings → Network).</p>
+        <div class="empty-actions">
+          <button class="btn" type="button" id="empty-find-printers">Find printers</button>
+          <button class="btn ghost" type="button" id="empty-add-printer">Add by address</button>
+        </div>
       </div>
     </section>
 
@@ -53,9 +60,9 @@
           <input type="file" id="file-input" accept=".gcode,.gco,.g" multiple>
           <strong>Drop sliced G-code here</strong>
           <span>or click to choose files</span>
-          <span class="upload-progress" id="upload-progress" hidden></span>
+          <span class="upload-progress" id="upload-progress" role="status" hidden></span>
         </label>
-        <ol class="queue" id="queue"></ol>
+        <ol class="queue" id="queue" aria-label="Queued jobs, first to print at the top"></ol>
         <p class="muted small" id="queue-empty">The queue is empty. Upload a file, then add it to the queue from the library.</p>
       </section>
 
@@ -71,30 +78,62 @@
     </aside>
   </main>
 
-  <section class="history-wrap" aria-labelledby="history-heading">
+  <section class="wide-section" aria-labelledby="stats-heading">
+    <div class="section-head">
+      <h2 id="stats-heading">Statistics</h2>
+      <select id="stats-days" class="small" aria-label="Period">
+        <option value="7">Last 7 days</option>
+        <option value="30" selected>Last 30 days</option>
+        <option value="90">Last 90 days</option>
+      </select>
+    </div>
+    <div class="stats">
+      <dl class="tiles" id="stats-tiles"></dl>
+      <div class="chart-wrap">
+        <div class="chart" id="stats-chart" aria-label="Jobs per day"></div>
+        <p class="legend small muted"><i class="done"></i> done <i class="failed"></i> failed or cancelled</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="history">
+        <thead><tr><th>Printer</th><th>Jobs</th><th>Success</th><th>Printing</th><th>Utilisation</th><th>Filament</th></tr></thead>
+        <tbody id="stats-printers"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="wide-section" aria-labelledby="history-heading">
     <div class="section-head">
       <h2 id="history-heading">History</h2>
       <button class="btn small ghost" type="button" id="clear-history">Clear history</button>
     </div>
-    <table class="history">
-      <thead><tr><th>File</th><th>Printer</th><th>Result</th><th>Started</th><th>Took</th><th></th></tr></thead>
-      <tbody id="history"></tbody>
-    </table>
+    <div class="table-wrap">
+      <table class="history">
+        <thead><tr><th>File</th><th>Printer</th><th>Result</th><th>Started</th><th>Took</th><th>Filament</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody id="history"></tbody>
+      </table>
+    </div>
   </section>
 
   <footer class="foot">
     <span id="version"></span> · Not affiliated with Snapmaker. Always watch the first layer.
   </footer>
 
-  <dialog id="printer-dialog">
+  <dialog id="printer-dialog" aria-labelledby="printer-dialog-title">
     <form method="dialog" id="printer-form">
       <h2 id="printer-dialog-title">Add printer</h2>
+      <button class="btn small ghost" type="button" id="find-printers">Find printers on the network instead</button>
       <label>Name <input name="name" required maxlength="60" placeholder="U1 – bay 3"></label>
       <label>IP address or host name <input name="host" required maxlength="253" placeholder="192.168.1.50"></label>
       <div class="row">
         <label>Port <input name="port" type="number" min="1" max="65535" value="80"></label>
         <label>API key <input name="api_key" maxlength="200" placeholder="only if set on the printer" autocomplete="off"></label>
       </div>
+      <label>Groups <input name="tags" maxlength="200" placeholder="e.g. left bay, PETG (comma-separated)"></label>
+      <fieldset class="spools" id="spool-row" hidden>
+        <legend>Spoolman spool on each toolhead</legend>
+        <div class="spool-fields" id="spool-fields"></div>
+      </fieldset>
       <label class="check" id="enabled-row" hidden><input type="checkbox" name="enabled" checked> Enabled (polled and dispatched to)</label>
       <p class="form-error" id="printer-error" role="alert"></p>
       <div class="dialog-actions">
@@ -106,16 +145,33 @@
     </form>
   </dialog>
 
-  <dialog id="queue-dialog">
+  <dialog id="discover-dialog" aria-labelledby="discover-title">
+    <form method="dialog" id="discover-form">
+      <h2 id="discover-title">Find printers</h2>
+      <p class="muted small">Looks for Snapmaker U1s on this computer's network. In Docker, enter the printers' network.</p>
+      <label>Network to scan (optional) <input name="network" maxlength="43" placeholder="192.168.1.0/24"></label>
+      <p class="form-error" id="discover-error" role="alert"></p>
+      <ul class="library found" id="discover-results" aria-live="polite"></ul>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button class="btn ghost" value="cancel" formnovalidate>Close</button>
+        <button class="btn" value="scan">Scan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="queue-dialog" aria-labelledby="queue-title">
     <form method="dialog" id="queue-form">
-      <h2>Add to queue</h2>
+      <h2 id="queue-title">Add to queue</h2>
       <p class="muted" id="queue-file-name"></p>
+      <p class="item-meta" id="queue-tools"></p>
       <div class="row">
-        <label>Copies <input name="copies" type="number" min="1" max="100" value="1"></label>
-        <label>Printer
-          <select name="target"><option value="">Any printer that fits</option></select>
+        <label>Copies <input name="copies" type="number" min="1" max="100" step="1" value="1" required></label>
+        <label>Priority
+          <select name="priority"><option value="1">High</option><option value="0" selected>Normal</option><option value="-1">Low</option></select>
         </label>
       </div>
+      <label>Printer <select name="target"></select></label>
       <p class="form-error" id="queue-error" role="alert"></p>
       <div class="dialog-actions">
         <span class="spacer"></span>
@@ -125,12 +181,39 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog">
+  <dialog id="settings-dialog" class="wide" aria-labelledby="settings-title">
     <form method="dialog" id="settings-form">
-      <h2>Settings</h2>
-      <label class="check"><input type="checkbox" name="auto_dispatch"> Auto-dispatch queued jobs to ready printers</label>
-      <label class="check"><input type="checkbox" name="match_materials"> Only send a job to a printer whose loaded filament types match each toolhead the job uses</label>
-      <p class="muted small">A printer only takes a job after someone marks its bed clear. That is the farm's safety interlock and cannot be turned off.</p>
+      <h2 id="settings-title">Settings</h2>
+      <fieldset>
+        <legend>Dispatch</legend>
+        <label class="check"><input type="checkbox" name="auto_dispatch"> Auto-dispatch queued jobs to ready printers</label>
+        <label class="check"><input type="checkbox" name="match_materials"> Only send a job to a printer whose loaded filament types match each toolhead the job uses</label>
+        <label class="check"><input type="checkbox" name="match_colors"> Colours must match too (close shades count as the same)</label>
+        <p class="muted small">A printer only takes a job after someone marks its bed clear. That is the farm's safety interlock and cannot be turned off.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Notifications</legend>
+        <div id="notify-targets" class="targets"></div>
+        <div class="row-start">
+          <button class="btn small ghost" type="button" id="add-target">+ Address</button>
+          <button class="btn small ghost" type="button" id="test-notify">Send a test</button>
+        </div>
+        <p class="muted small">A webhook gets JSON, so a Home Assistant webhook trigger works too.</p>
+        <div id="notify-events" class="checks"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Spoolman</legend>
+        <label>Spoolman address <input name="spoolman_url" maxlength="300" placeholder="http://192.168.1.20:7912"></label>
+        <p class="muted small">Pick each printer's spools in its settings. Finished jobs then take their filament off those spools.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Send from your slicer</legend>
+        <p class="muted small">In Snapmaker Orca, add a physical printer with host type <b>OctoPrint</b>, host <code id="slicer-url"></code> and API key <span id="slicer-key"></span>. "Upload and print" adds the file to the queue.</p>
+        <p class="muted small">Prometheus metrics are at <code>/metrics</code>; a summary for Home Assistant REST sensors is at <code>/api/summary</code>.</p>
+        <button class="btn small ghost" type="button" id="forget-token" hidden>Forget the access token on this browser</button>
+      </fieldset>
+      <p class="form-error" id="settings-error" role="alert"></p>
+      <p class="form-ok" id="settings-ok" role="status"></p>
       <div class="dialog-actions">
         <span class="spacer"></span>
         <button class="btn ghost" value="cancel" formnovalidate>Close</button>
@@ -139,16 +222,16 @@
     </form>
   </dialog>
 
-  <dialog id="token-dialog">
+  <dialog id="token-dialog" aria-labelledby="token-title">
     <form method="dialog" id="token-form">
-      <h2>Access token</h2>
+      <h2 id="token-title">Access token</h2>
       <p class="muted">This farm needs its access token.</p>
       <label>Token <input name="token" type="password" required autocomplete="current-password"></label>
+      <p class="form-error" id="token-error" role="alert"></p>
       <div class="dialog-actions"><span class="spacer"></span><button class="btn" value="save">Unlock</button></div>
     </form>
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js" defer></script>
 </body>
 </html>

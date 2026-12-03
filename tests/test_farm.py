@@ -28,8 +28,10 @@ def ready_printer(farm: Farm, fleet: SimFleet, host: str = "u1-a", **sim) -> dic
 
 
 def test_remote_file_name_is_safe():
-    assert remote_file_name(7, "../My Part (v2).gcode") == "u1farm_7_My_Part_v2.gcode"
-    assert remote_file_name(1, "***.gcode") == "u1farm_1_job.gcode"
+    assert remote_file_name(7, 1, "../My Part (v2).gcode") == "u1farm_7-1-0000_My_Part_v2.gcode"
+    assert remote_file_name(1, 2, "***.gcode", 0.1) == "u1farm_1-2-0001_job.gcode"
+    # a reused job id (history cleared) gets a different name
+    assert remote_file_name(3, 1, "a.gcode", 1000.0) != remote_file_name(3, 1, "a.gcode", 2000.0)
 
 
 async def test_dispatches_to_a_ready_printer_and_finishes(farm: Farm, fleet: SimFleet, db: Database):

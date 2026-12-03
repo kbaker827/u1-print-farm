@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import hmac
-import ipaddress
-import re
+import mimetypes
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -12,37 +11,48 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, field_validator
 
-from . import __version__
+from . import __version__, api_extras
 from .db import Database
+from .discovery import Prober, probe
 from .farm import ClientFactory, Farm, default_client_factory
 from .gcode import parse_file
-from .matching import material_problems
+from .matching import material_problems, target_allows
 from .moonraker import PrinterError
+from .notify import Notifier
+from .schemas import (
+    BedClearIn,
+    BulkBedClearIn,
+    JobIn,
+    JobPatch,
+    PrinterIn,
+    PrinterPatch,
+    SettingsIn,
+    valid_host,
+)
+from .spoolman import Spoolman
 from .status import farm_state, status_to_dict
+
+__all__ = ["create_app", "valid_host"]
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
+# Room for the multipart envelope around the file itself
+UPLOAD_ENVELOPE_BYTES = 1024 * 1024
 ALLOWED_SUFFIXES = (".gcode", ".gco", ".g")
 CHUNK = 1024 * 1024
-_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 LOCAL_HOST_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+PROTECTED_PREFIXES = ("/api/", "/metrics")
+OPEN_PATHS = frozenset({"/api/info"})
 
-
-def valid_host(value: str) -> bool:
-    """An IP address or a DNS host name (checked label by label, no backtracking)."""
-    try:
-        ipaddress.ip_address(value.strip("[]"))
-        return True
-    except ValueError:
-        pass
-    labels = value.removesuffix(".").split(".")
-    return len(value) <= 253 and all(_LABEL.fullmatch(label) for label in labels)
+# Some Windows set-ups map .js to text/plain, which browsers refuse to run with nosniff
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("image/svg+xml", ".svg")
 
 
 def _host_name(host_header: str) -> str:
@@ -52,62 +62,15 @@ def _host_name(host_header: str) -> str:
     return host_header.rsplit(":", 1)[0] if host_header.count(":") == 1 else host_header
 
 
-class PrinterIn(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
-    host: str = Field(min_length=1, max_length=253)
-    port: int = Field(default=80, ge=1, le=65535)
-    api_key: str | None = Field(default=None, max_length=200)
-
-    @field_validator("name")
-    @classmethod
-    def _name(cls, value: str) -> str:
-        return value.strip()
-
-    @field_validator("host")
-    @classmethod
-    def _host(cls, value: str) -> str:
-        value = value.strip()
-        if not valid_host(value):
-            raise ValueError("enter a host name or IP address, without http:// or a path")
-        return value.strip("[]")
+def _supplied_token(request: Request) -> str:
+    """The token from an Authorization bearer header, or OctoPrint's X-Api-Key."""
+    bearer = request.headers.get("authorization", "")
+    if bearer.lower().startswith("bearer "):
+        return bearer[7:].strip()
+    return request.headers.get("x-api-key", "").strip()
 
 
-class PrinterPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=60)
-    host: str | None = Field(default=None, min_length=1, max_length=253)
-    port: int | None = Field(default=None, ge=1, le=65535)
-    api_key: str | None = Field(default=None, max_length=200)
-    enabled: bool | None = None
-
-    @field_validator("host")
-    @classmethod
-    def _host(cls, value: str | None) -> str | None:
-        return None if value is None else PrinterIn._host(value)
-
-
-class BedClearIn(BaseModel):
-    clear: bool
-
-
-class JobIn(BaseModel):
-    file_id: int
-    copies: int = Field(default=1, ge=1, le=100)
-    target_printer_id: int | None = None
-
-
-class JobPatch(BaseModel):
-    target_printer_id: int | None = None
-    set_target: bool = False
-    before_job_id: int | None = None
-    move: bool = False
-
-
-class SettingsIn(BaseModel):
-    auto_dispatch: bool | None = None
-    match_materials: bool | None = None
-
-
-def _public_printer(farm: Farm, printer: dict[str, Any]) -> dict[str, Any]:
+def public_printer(farm: Farm, printer: dict[str, Any]) -> dict[str, Any]:
     status = farm.status(printer["id"])
     job = farm.db.active_job_for(printer["id"])
     return {
@@ -118,6 +81,8 @@ def _public_printer(farm: Farm, printer: dict[str, Any]) -> dict[str, Any]:
         "has_api_key": bool(printer["api_key"]),
         "enabled": bool(printer["enabled"]),
         "bed_clear": bool(printer["bed_clear"]),
+        "tags": printer["tags"],
+        "spools": printer["spools"],
         "farm_state": farm_state(status, bool(printer["bed_clear"])) if printer["enabled"]
         else "disabled",
         "status": status_to_dict(status),
@@ -127,18 +92,17 @@ def _public_printer(farm: Farm, printer: dict[str, Any]) -> dict[str, Any]:
 
 def _queue_with_fit(farm: Farm, printers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each queued job, with which printers its filament suits."""
-    match = farm.db.settings()["match_materials"]
+    settings = farm.db.settings()
     result = []
     for job in farm.db.queued_jobs():
         fits = []
         for p in printers:
             status = farm.status(p["id"])
-            if not p["enabled"] or not status.online:
+            if not p["enabled"] or not status.online or not target_allows(job, p):
                 continue
-            if job["target_printer_id"] not in (None, p["id"]):
-                continue
-            problems = material_problems(job["meta"].get("tools", []), status)
-            if not match or not problems:
+            problems = material_problems(job["meta"].get("tools", []), status,
+                                         settings["match_colors"])
+            if not settings["match_materials"] or not problems:
                 fits.append(p["id"])
         result.append({**job, "fits": fits})
     return result
@@ -150,12 +114,17 @@ def create_app(
     client_factory: ClientFactory = default_client_factory,
     poll_interval: float = 3.0,
     run_farm: bool = True,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    prober: Prober = probe,
 ) -> FastAPI:
     data_dir.mkdir(parents=True, exist_ok=True)
     files_dir = data_dir / "files"
     files_dir.mkdir(exist_ok=True)
     db = Database(data_dir / "u1farm.db")
     farm = Farm(db, files_dir, client_factory, poll_interval)
+    notifier = Notifier(farm, http_transport)
+    spoolman = Spoolman(farm, http_transport)
+    farm.listeners.extend([notifier, spoolman])
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -163,14 +132,17 @@ def create_app(
             await farm.start()
         yield
         await farm.stop()
+        await notifier.close()
+        await spoolman.close()
         db.close()
 
     app = FastAPI(title="U1 Farm", version=__version__, lifespan=lifespan)
     app.state.farm = farm
 
     @app.middleware("http")
-    async def require_token(request: Request, call_next):
-        is_api = request.url.path.startswith("/api/")
+    async def guard(request: Request, call_next):
+        path = request.url.path
+        protected = path.startswith(PROTECTED_PREFIXES)
         host_header = request.headers.get("host", "")
         # Without a token only this computer may connect: reject other Host
         # names, which stops DNS-rebinding pages from reaching the API.
@@ -178,12 +150,15 @@ def create_app(
             return JSONResponse({"detail": "set an access token to allow network access"}, 403)
         # Another site's page may not drive the API (e-stop, cancel, upload)
         origin = request.headers.get("origin")
-        if is_api and origin and urlsplit(origin).netloc != host_header:
+        if protected and origin and urlsplit(origin).netloc != host_header:
             return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
-        if token and is_api and request.url.path != "/api/info":
-            supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            if not hmac.compare_digest(supplied.encode(), token.encode()):
-                return JSONResponse({"detail": "access token required"}, status_code=401)
+        if (token and protected and path not in OPEN_PATHS
+                and not hmac.compare_digest(_supplied_token(request).encode(), token.encode())):
+            return JSONResponse({"detail": "access token required"}, status_code=401)
+        # Refuse an oversized upload before its body is read and spooled to disk
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_UPLOAD_BYTES + UPLOAD_ENVELOPE_BYTES:
+            return JSONResponse({"detail": "file is larger than 1 GiB"}, status_code=413)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -195,6 +170,37 @@ def create_app(
             raise HTTPException(404, "printer not found")
         return printer
 
+    async def save_upload(file: UploadFile) -> dict[str, Any]:
+        """Store an uploaded G-code file and read its metadata."""
+        name = Path((file.filename or "").replace("\\", "/")).name
+        if not name.lower().endswith(ALLOWED_SUFFIXES):
+            raise HTTPException(400, "upload a sliced .gcode file")
+        stored = f"{uuid.uuid4().hex}.gcode"
+        path = files_dir / stored
+        size = 0
+        try:
+            with path.open("wb") as out:
+                while chunk := await file.read(CHUNK):
+                    size += len(chunk)
+                    if size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, "file is larger than 1 GiB")
+                    await run_in_threadpool(out.write, chunk)
+            parsed = await run_in_threadpool(parse_file, path)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        if parsed.thumbnail_png:
+            (files_dir / f"{stored}.png").write_bytes(parsed.thumbnail_png)
+        meta = {
+            "estimated_seconds": parsed.estimated_seconds,
+            "tools": [asdict(t) for t in parsed.tools],
+            "layer_height": parsed.layer_height,
+            "slicer": parsed.slicer,
+        }
+        row = db.add_file(name[:200], stored, size, meta, parsed.thumbnail_png is not None)
+        farm.log("file_uploaded", f"{row['name']}")
+        return row
+
     # Info and state -----------------------------------------------------
 
     @app.get("/api/info")
@@ -205,7 +211,7 @@ def create_app(
     def state() -> dict[str, Any]:
         printers = db.list_printers()
         return {
-            "printers": [_public_printer(farm, p) for p in printers],
+            "printers": [public_printer(farm, p) for p in printers],
             "queue": _queue_with_fit(farm, printers),
             "active": db.active_jobs(),
             "settings": db.settings(),
@@ -216,23 +222,44 @@ def create_app(
 
     @app.post("/api/printers", status_code=201)
     def add_printer(body: PrinterIn) -> dict[str, Any]:
-        printer = db.add_printer(body.name, body.host, body.port, body.api_key)
+        printer = db.add_printer(body.name, body.host, body.port, body.api_key, body.tags)
         farm.log("printer_added", f"{printer['name']} ({printer['host']})", printer["id"])
-        return _public_printer(farm, printer)
+        return public_printer(farm, printer)
+
+    @app.post("/api/printers/bed-clear")
+    def bulk_bed_clear(body: BulkBedClearIn) -> dict[str, Any]:
+        """Mark several beds clear; only printers waiting for exactly that are changed."""
+        wanted = None if body.printer_ids is None else set(body.printer_ids)
+        cleared = []
+        for printer in db.list_printers():
+            if wanted is not None and printer["id"] not in wanted:
+                continue
+            if public_printer(farm, printer)["farm_state"] == "needs_clear":
+                db.set_bed_clear(printer["id"], True)
+                cleared.append(printer["id"])
+        if cleared:
+            farm.log("bed_clear", f"{len(cleared)} beds marked clear")
+        return {"cleared": cleared}
 
     @app.patch("/api/printers/{printer_id}")
     def update_printer(printer_id: int, body: PrinterPatch) -> dict[str, Any]:
-        get_printer_or_404(printer_id)
         changes = body.model_dump(exclude_none=True)
         if "api_key" in changes and not changes["api_key"]:
             changes["api_key"] = None
         if "enabled" in changes:
             changes["enabled"] = int(changes["enabled"])
+        before = get_printer_or_404(printer_id)
         printer = db.update_printer(printer_id, changes)
-        return _public_printer(farm, printer)  # type: ignore[arg-type]
+        # While disabled, or at another address, the farm could not see the bed:
+        # a person must confirm it again
+        if printer and any(k in changes and changes[k] != before[k] for k in ("enabled", "host", "port")):
+            db.set_bed_clear(printer_id, False)
+            printer = db.get_printer(printer_id)
+        return public_printer(farm, printer)  # type: ignore[arg-type]
 
     @app.delete("/api/printers/{printer_id}", status_code=204)
-    def delete_printer(printer_id: int) -> Response:
+    async def delete_printer(printer_id: int) -> Response:
+        # async: forgetting the printer touches the farm, which lives on the event loop
         get_printer_or_404(printer_id)
         db.delete_printer(printer_id)
         farm.forget_printer(printer_id)
@@ -244,7 +271,7 @@ def create_app(
         db.set_bed_clear(printer_id, body.clear)
         if body.clear:
             farm.log("bed_clear", f"{printer['name']}: bed marked clear", printer_id)
-        return _public_printer(farm, db.get_printer(printer_id))  # type: ignore[arg-type]
+        return public_printer(farm, db.get_printer(printer_id))  # type: ignore[arg-type]
 
     @app.post("/api/printers/{printer_id}/{action}")
     async def printer_action(
@@ -281,35 +308,8 @@ def create_app(
         return db.list_files()
 
     @app.post("/api/files", status_code=201)
-    async def upload_file(file: UploadFile = File(...)) -> dict[str, Any]:
-        name = Path(file.filename or "").name
-        if not name.lower().endswith(ALLOWED_SUFFIXES):
-            raise HTTPException(400, "upload a sliced .gcode file")
-        stored = f"{uuid.uuid4().hex}.gcode"
-        path = files_dir / stored
-        size = 0
-        try:
-            with path.open("wb") as out:
-                while chunk := await file.read(CHUNK):
-                    size += len(chunk)
-                    if size > MAX_UPLOAD_BYTES:
-                        raise HTTPException(413, "file is larger than 1 GiB")
-                    out.write(chunk)
-            parsed = await run_in_threadpool(parse_file, path)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        if parsed.thumbnail_png:
-            (files_dir / f"{stored}.png").write_bytes(parsed.thumbnail_png)
-        meta = {
-            "estimated_seconds": parsed.estimated_seconds,
-            "tools": [asdict(t) for t in parsed.tools],
-            "layer_height": parsed.layer_height,
-            "slicer": parsed.slicer,
-        }
-        row = db.add_file(name[:200], stored, size, meta, parsed.thumbnail_png is not None)
-        farm.log("file_uploaded", f"{row['name']}")
-        return row
+    async def upload_file(file: UploadFile = File(...)) -> dict[str, Any]:  # noqa: B008
+        return await save_upload(file)
 
     @app.get("/api/files/{file_id}/thumbnail")
     def thumbnail(file_id: int) -> FileResponse:
@@ -339,7 +339,8 @@ def create_app(
             raise HTTPException(404, "file not found")
         if body.target_printer_id is not None:
             get_printer_or_404(body.target_printer_id)
-        ids = db.add_jobs(body.file_id, body.copies, body.target_printer_id)
+        ids = db.add_jobs(body.file_id, body.copies, body.target_printer_id,
+                          (body.target_tag or "").strip() or None, body.priority)
         farm.log("queued", f"{row['name']} × {body.copies}")
         return {"job_ids": ids}
 
@@ -351,7 +352,10 @@ def create_app(
         if body.set_target:
             if body.target_printer_id is not None:
                 get_printer_or_404(body.target_printer_id)
-            db.set_job_target(job_id, body.target_printer_id)
+            db.set_job_target(job_id, body.target_printer_id,
+                              (body.target_tag or "").strip() or None)
+        if body.priority is not None:
+            db.set_job_priority(job_id, body.priority)
         if body.move:
             try:
                 db.move_job(job_id, body.before_job_id)
@@ -361,12 +365,11 @@ def create_app(
 
     @app.delete("/api/jobs/{job_id}", status_code=204)
     def delete_job(job_id: int) -> Response:
-        job = db.get_job(job_id)
-        if job is None:
+        if db.get_job(job_id) is None:
             raise HTTPException(404, "job not found")
-        if job["status"] in ("starting", "printing"):
-            raise HTTPException(409, "cancel the print on the printer first")
-        db.delete_job(job_id)
+        # Checked in the same statement as the delete, so a dispatch cannot slip in between
+        if not db.delete_job(job_id):
+            raise HTTPException(409, "the job is on a printer: cancel the print there first")
         return Response(status_code=204)
 
     @app.post("/api/jobs/{job_id}/requeue")
@@ -402,5 +405,6 @@ def create_app(
         await farm.dispatch()  # starts the uploads; they finish in the background
         return {"result": "ok"}
 
+    api_extras.register(app, farm, notifier, spoolman, save_upload, prober)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app

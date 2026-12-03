@@ -1,4 +1,5 @@
-# docker compose up -d   then open http://<this-machine>:8420
+# Put U1FARM_TOKEN=<a long random secret> in a .env file next to this one,
+# then: docker compose up -d   and open http://<this-machine>:8420
 services:
   u1farm:
     image: ghcr.io/kbaker827/u1-print-farm:latest
@@ -6,8 +7,8 @@ services:
     ports:
       - "8420:8420"
     environment:
-      # Required: the dashboard asks for this once per browser
-      U1FARM_TOKEN: change-me-to-a-long-random-secret
+      # Required: the dashboard asks for it once per browser, and slicers use it as the API key
+      U1FARM_TOKEN: ${U1FARM_TOKEN:?set U1FARM_TOKEN in .env}
     volumes:
       - u1farm-data:/data
 volumes:

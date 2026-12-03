@@ -67,7 +67,7 @@ jobs:
           "$exe" --port 8431 --data-dir "$RUNNER_TEMP/farm" &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8431/api/info && break; sleep 1; done
           curl -sf http://127.0.0.1:8431/ | grep -q "<title>U1 Farm"
-          curl -sf -o /dev/null http://127.0.0.1:8431/app.js
+          curl -sf -o /dev/null http://127.0.0.1:8431/js/main.js
           kill %1 || true
       - name: Package
         run: |
@@ -104,7 +104,8 @@ jobs:
           if-no-files-found: error
 
   docker:
-    needs: check
+    # Publish the image only once every other package has built
+    needs: [check, binaries, python]
     runs-on: ubuntu-latest
     permissions:
       contents: read
