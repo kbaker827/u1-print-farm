@@ -264,7 +264,10 @@ def create_app(
         if "enabled" in changes:
             changes["enabled"] = int(changes["enabled"])
         before = get_printer_or_404(printer_id)
-        printer = db.update_printer(printer_id, changes)
+        try:
+            printer = db.update_printer(printer_id, changes)
+        except DuplicatePrinterError as err:
+            raise HTTPException(409, str(err)) from err
         # While disabled, or at another address, the farm could not see the bed:
         # a person must confirm it again
         if printer and any(k in changes and changes[k] != before[k] for k in ("enabled", "host", "port")):
