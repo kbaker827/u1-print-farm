@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "u1farm"
-version = "0.2.0"
+version = "0.2.1"
 description = "Print farm manager for Snapmaker U1 printers: live dashboard, job queue and automatic dispatch"
 readme = "README.md"
 license = { text = "MIT" }
@@ -27,7 +27,7 @@ u1farm = "u1farm.__main__:main"
 include = ["u1farm*"]
 
 [tool.setuptools.package-data]
-u1farm = ["static/*"]
+u1farm = ["static/*", "static/js/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
