@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>U1 Farm</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231b1a17'/><rect x='7' y='7' width='8' height='8' fill='%23ff5a1f'/><rect x='17' y='7' width='8' height='8' fill='%23f3efe6'/><rect x='7' y='17' width='8' height='8' fill='%23f3efe6'/><rect x='17' y='17' width='8' height='8' fill='%23f3efe6'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <div>
+        <h1>U1 Farm</h1>
+        <p class="brand-sub">Snapmaker U1 print farm</p>
+      </div>
+    </div>
+    <dl class="tally" id="tally" aria-label="Farm summary"></dl>
+    <div class="topbar-actions">
+      <label class="switch" title="Send queued jobs to ready printers automatically">
+        <input type="checkbox" id="auto-dispatch">
+        <span>Auto-dispatch</span>
+      </label>
+      <button class="btn ghost" id="open-settings" type="button">Settings</button>
+      <button class="btn" id="open-add-printer" type="button">+ Printer</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="floor" aria-labelledby="floor-heading">
+      <div class="section-head">
+        <h2 id="floor-heading">Printers</h2>
+        <div class="filters" role="tablist" id="filters"></div>
+      </div>
+      <div class="printer-grid" id="printer-grid"></div>
+      <div class="empty" id="no-printers" hidden>
+        <h3>No printers yet</h3>
+        <p>Add each U1 by its IP address. Find it on the printer's screen under Settings → Network.</p>
+        <button class="btn" type="button" data-open="add-printer">Add your first printer</button>
+      </div>
+    </section>
+
+    <aside class="rail">
+      <section class="panel" aria-labelledby="queue-heading">
+        <div class="section-head">
+          <h2 id="queue-heading">Queue <span class="count" id="queue-count">0</span></h2>
+          <button class="btn small ghost" type="button" id="dispatch-now" title="Check for ready printers now">Dispatch now</button>
+        </div>
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="file-input" accept=".gcode,.gco,.g" multiple>
+          <strong>Drop sliced G-code here</strong>
+          <span>or click to choose files</span>
+          <span class="upload-progress" id="upload-progress" hidden></span>
+        </label>
+        <ol class="queue" id="queue"></ol>
+        <p class="muted small" id="queue-empty">The queue is empty. Upload a file, then add it to the queue from the library.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="library-heading">
+        <div class="section-head"><h2 id="library-heading">Library</h2></div>
+        <ul class="library" id="library"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="events-heading">
+        <div class="section-head"><h2 id="events-heading">Activity</h2></div>
+        <ul class="events" id="events"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <section class="history-wrap" aria-labelledby="history-heading">
+    <div class="section-head">
+      <h2 id="history-heading">History</h2>
+      <button class="btn small ghost" type="button" id="clear-history">Clear history</button>
+    </div>
+    <table class="history">
+      <thead><tr><th>File</th><th>Printer</th><th>Result</th><th>Started</th><th>Took</th><th></th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+  </section>
+
+  <footer class="foot">
+    <span id="version"></span> · Not affiliated with Snapmaker. Always watch the first layer.
+  </footer>
+
+  <dialog id="printer-dialog">
+    <form method="dialog" id="printer-form">
+      <h2 id="printer-dialog-title">Add printer</h2>
+      <label>Name <input name="name" required maxlength="60" placeholder="U1 – bay 3"></label>
+      <label>IP address or host name <input name="host" required maxlength="253" placeholder="192.168.1.50"></label>
+      <div class="row">
+        <label>Port <input name="port" type="number" min="1" max="65535" value="80"></label>
+        <label>API key <input name="api_key" maxlength="200" placeholder="only if set on the printer" autocomplete="off"></label>
+      </div>
+      <label class="check" id="enabled-row" hidden><input type="checkbox" name="enabled" checked> Enabled (polled and dispatched to)</label>
+      <p class="form-error" id="printer-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn danger ghost" type="button" id="delete-printer" hidden>Remove printer</button>
+        <span class="spacer"></span>
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn" value="save" id="save-printer">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="queue-dialog">
+    <form method="dialog" id="queue-form">
+      <h2>Add to queue</h2>
+      <p class="muted" id="queue-file-name"></p>
+      <div class="row">
+        <label>Copies <input name="copies" type="number" min="1" max="100" value="1"></label>
+        <label>Printer
+          <select name="target"><option value="">Any printer that fits</option></select>
+        </label>
+      </div>
+      <p class="form-error" id="queue-error" role="alert"></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn" value="save">Queue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <form method="dialog" id="settings-form">
+      <h2>Settings</h2>
+      <label class="check"><input type="checkbox" name="auto_dispatch"> Auto-dispatch queued jobs to ready printers</label>
+      <label class="check"><input type="checkbox" name="match_materials"> Only send a job to a printer whose loaded filament types match each toolhead the job uses</label>
+      <p class="muted small">A printer only takes a job after someone marks its bed clear. That is the farm's safety interlock and cannot be turned off.</p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button class="btn ghost" value="cancel" formnovalidate>Close</button>
+        <button class="btn" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="token-dialog">
+    <form method="dialog" id="token-form">
+      <h2>Access token</h2>
+      <p class="muted">This farm needs its access token.</p>
+      <label>Token <input name="token" type="password" required autocomplete="current-password"></label>
+      <div class="dialog-actions"><span class="spacer"></span><button class="btn" value="save">Unlock</button></div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js" defer></script>
+</body>
+</html>

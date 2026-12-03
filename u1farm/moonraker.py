@@ -1,0 +1,159 @@
+"""A small Moonraker client for one Snapmaker U1."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+import httpx
+
+from .status import QUERY_OBJECTS, PrinterStatus, parse_status
+
+_LOGGER = logging.getLogger(__name__)
+
+REQUEST_TIMEOUT = 8.0
+UPLOAD_TIMEOUT = 600.0
+SNAPSHOT_PATH = "/webcam/snapshot.jpg"
+MONITOR_PATH = "/server/files/camera/monitor.jpg"
+MONITOR_WAIT_SECONDS = 6.0
+MONITOR_FRESH_SECONDS = 10.0
+
+
+class PrinterError(Exception):
+    """The printer refused a request or could not be reached."""
+
+
+class MoonrakerClient:
+    def __init__(
+        self,
+        host: str,
+        port: int = 80,
+        api_key: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.host = host
+        self.port = port
+        headers = {"X-Api-Key": api_key} if api_key else {}
+        self._http = httpx.AsyncClient(
+            base_url=self.base_url, headers=headers, timeout=REQUEST_TIMEOUT, transport=transport
+        )
+        self._api_key = api_key
+
+    @property
+    def base_url(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
+        return f"http://{host}" if self.port == 80 else f"http://{host}:{self.port}"
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        try:
+            resp = await self._http.request(method, path, **kwargs)
+        except httpx.HTTPError as err:
+            raise PrinterError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+        if resp.status_code >= 400:
+            detail = resp.text[:200]
+            try:
+                detail = resp.json()["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                pass
+            raise PrinterError(f"{self.host}: HTTP {resp.status_code}: {detail}")
+        return resp
+
+    async def query_status(self) -> PrinterStatus:
+        params = "&".join(QUERY_OBJECTS)
+        resp = await self._request("GET", f"/printer/objects/query?{params}")
+        try:
+            status = resp.json()["result"]["status"]
+        except (ValueError, KeyError, TypeError) as err:
+            raise PrinterError(f"{self.host}: unexpected status reply") from err
+        return parse_status(status)
+
+    async def upload(self, path: Path, remote_name: str) -> None:
+        with path.open("rb") as fh:
+            await self._request(
+                "POST",
+                "/server/files/upload",
+                files={"file": (remote_name, fh, "application/octet-stream")},
+                data={"root": "gcodes"},
+                timeout=UPLOAD_TIMEOUT,
+            )
+
+    async def start_print(self, remote_name: str) -> None:
+        await self._request("POST", "/printer/print/start", params={"filename": remote_name})
+
+    async def pause(self) -> None:
+        await self._request("POST", "/printer/print/pause")
+
+    async def resume(self) -> None:
+        await self._request("POST", "/printer/print/resume")
+
+    async def cancel(self) -> None:
+        await self._request("POST", "/printer/print/cancel")
+
+    async def emergency_stop(self) -> None:
+        await self._request("POST", "/printer/emergency_stop")
+
+    # Camera -------------------------------------------------------------
+
+    async def snapshot(self) -> bytes:
+        """One JPEG frame from the printer's camera."""
+        try:
+            resp = await self._request("GET", SNAPSHOT_PATH)
+            if resp.headers.get("content-type", "").startswith("image/"):
+                return resp.content
+        except PrinterError:
+            pass
+        return await self._monitor_frame()
+
+    async def _monitor_age(self) -> float | None:
+        try:
+            resp = await self._request("HEAD", MONITOR_PATH)
+        except PrinterError:
+            return None
+        modified = resp.headers.get("last-modified")
+        if not modified:
+            return None
+        try:
+            return time.time() - parsedate_to_datetime(modified).timestamp()
+        except (TypeError, ValueError):
+            return None
+
+    async def _monitor_frame(self) -> bytes:
+        """Stock firmware: ask for frames over the WebSocket, then read monitor.jpg."""
+        age = await self._monitor_age()
+        if age is None or age > MONITOR_FRESH_SECONDS:
+            await self._start_camera_monitor()
+            deadline = time.monotonic() + MONITOR_WAIT_SECONDS
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.5)
+                age = await self._monitor_age()
+                if age is not None and age <= MONITOR_FRESH_SECONDS:
+                    break
+            else:
+                raise PrinterError(f"{self.host}: the camera sent no new frame")
+        return (await self._request("GET", MONITOR_PATH)).content
+
+    async def _start_camera_monitor(self) -> None:
+        import websockets  # imported here so tests without a printer never need it
+
+        url = self.base_url.replace("http://", "ws://") + "/websocket"
+        headers = {"X-Api-Key": self._api_key} if self._api_key else None
+        message = {
+            "jsonrpc": "2.0",
+            "method": "camera.start_monitor",
+            "params": {"domain": "lan", "interval": 0, "req_id": 1},
+            "id": 1,
+        }
+        try:
+            async with websockets.connect(
+                url, additional_headers=headers, open_timeout=REQUEST_TIMEOUT
+            ) as ws:
+                await ws.send(json.dumps(message))
+        except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as err:
+            raise PrinterError(f"{self.host}: camera WebSocket failed: {err}") from err
