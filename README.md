@@ -18,6 +18,10 @@ It runs on **Windows, macOS and Linux** as a small local web app. You can
 also run it headless in **Docker** on a Raspberry Pi or a home server, then
 open the dashboard from any browser on your network.
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="The U1 Farm dashboard: six printers printing, paused, waiting for the bed to be cleared, ready and offline, with the job queue on the right" width="900">
+</p>
+
 > Not affiliated with or endorsed by Snapmaker. It has been tested against a
 > simulated U1, not yet against real hardware. Watch your first prints.
 

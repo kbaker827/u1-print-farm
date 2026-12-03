@@ -23,6 +23,14 @@ DEFAULT_SLOTS = (
     ("PLA", "F3EFE6FF"),
 )
 
+# Extra printers get these loadouts in turn, so a simulated farm looks mixed
+EXTRA_SLOTS = (
+    (("PLA", "1B1A17FF"), ("PLA", "F3EFE6FF"), ("PLA", "13855BFF"), ("TPU", "8B5CF6FF")),
+    (("PETG", "2F5BEAFF"), ("PETG", "F3EFE6FF"), ("PLA", "FF5A1FFF"), ("PLA", "C97A00FF")),
+    (("PLA", "D0312DFF"), ("PLA", "FFFFFFFF"), ("PLA", "1B1A17FF"), ("PLA", "2F5BEAFF")),
+    (("PLA", "FF5A1FFF"), ("PETG", "1B1A17FF"), ("PLA", "13855BFF"), ("PLA", "F3EFE6FF")),
+)
+
 
 @dataclass
 class SimPrinter:
@@ -145,7 +153,8 @@ async def _serve(count: int, base_port: int, speed: float) -> None:
 
     servers = []
     for i in range(count):
-        app = create_simulator(SimPrinter(speed=speed))
+        slots = list(DEFAULT_SLOTS if i == 0 else EXTRA_SLOTS[(i - 1) % len(EXTRA_SLOTS)])
+        app = create_simulator(SimPrinter(speed=speed, slots=slots))
         config = uvicorn.Config(app, host="127.0.0.1", port=base_port + i, log_level="warning")
         servers.append(uvicorn.Server(config))
     await asyncio.gather(*(s.serve() for s in servers))

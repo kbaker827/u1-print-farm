@@ -196,7 +196,11 @@ function cardView(p, job) {
   } else if (job && job.has_thumbnail) {
     view.append(thumbImg(job.file_id, "thumb"));
   } else {
-    const text = job ? "No preview in this file" : (p.status.filename ? "Started outside the farm" : "No job");
+    const active = ["printing", "paused"].includes(p.farm_state);
+    let text = "No job";
+    if (job) text = "No preview in this file";
+    else if (active) text = "Started outside the farm";
+    else if (p.farm_state === "needs_clear") text = "Waiting for the bed to be cleared";
     view.append(el("div", { class: "placeholder" }, text));
   }
   view.append(el("button", {
@@ -217,7 +221,7 @@ function cardJob(p, job) {
       el("i", { style: `width:${pct}%` })),
     el("div", { class: "job-stats" },
       el("span", {}, `${pct}%`), el("span", {}, layers),
-      el("span", {}, s.eta_seconds !== null ? `${duration(s.eta_seconds)} left` : duration(s.print_seconds))));
+      el("span", {}, s.eta_seconds !== null ? `${duration(s.eta_seconds)} left` : `${duration(s.print_seconds)} in`)));
 }
 
 function cardCallout(p) {
