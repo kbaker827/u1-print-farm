@@ -49,6 +49,25 @@ def test_add_printer_rejects_duplicate(client: TestClient):
     assert other_port.status_code == 201
 
 
+def test_update_printer_rejects_duplicate_address(client: TestClient):
+    first = client.post("/api/printers", json={"name": "a", "host": "u1-a"})
+    second = client.post("/api/printers", json={"name": "b", "host": "u1-b"})
+    assert first.status_code == second.status_code == 201
+    first_id, second_id = first.json()["id"], second.json()["id"]
+
+    clash = client.patch(f"/api/printers/{second_id}", json={"host": "u1-a"})
+    assert clash.status_code == 409
+    assert "already added" in clash.json()["detail"]
+
+    own = client.patch(f"/api/printers/{first_id}", json={"host": "u1-a", "name": "a renamed"})
+    assert own.status_code == 200
+    assert own.json()["name"] == "a renamed"
+
+    moved = client.patch(f"/api/printers/{second_id}", json={"host": "u1-c"})
+    assert moved.status_code == 200
+    assert moved.json()["host"] == "u1-c"
+
+
 def test_update_and_delete_printer(client: TestClient):
     pid = client.post("/api/printers", json={"name": "a", "host": "u1-a"}).json()["id"]
     resp = client.patch(f"/api/printers/{pid}", json={"enabled": False, "port": 7125})

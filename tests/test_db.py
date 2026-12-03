@@ -106,6 +106,19 @@ def test_add_printer_rejects_duplicate_address(db: Database):
     assert len(db.list_printers()) == 2
 
 
+def test_update_printer_rejects_another_printers_address(db: Database):
+    first = db.add_printer("U1 A", "10.0.0.5", 80, None)
+    second = db.add_printer("U1 B", "10.0.0.6", 80, None)
+    with pytest.raises(DuplicatePrinterError):
+        db.update_printer(second["id"], {"host": "10.0.0.5"})
+    # The rejected update left the printer at its own address
+    assert db.get_printer(second["id"])["host"] == "10.0.0.6"
+    # Keeping its own address, and moving to a free one, are both fine
+    assert db.update_printer(first["id"], {"host": "10.0.0.5", "port": 80}) is not None
+    moved = db.update_printer(second["id"], {"host": "10.0.0.7"})
+    assert moved["host"] == "10.0.0.7"
+
+
 def test_migration_dedupes_printers_and_enforces_uniqueness(tmp_path: Path):
     path = tmp_path / "legacy.db"
     raw = sqlite3.connect(path)

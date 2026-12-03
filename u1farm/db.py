@@ -207,12 +207,43 @@ class Database:
             for k, v in changes.items() if k in PRINTER_FIELDS
         }
         if fields:
+            address = self._updated_address(printer_id, fields)
+            if address is not None:
+                host, port = address
+                existing = self._one(
+                    "SELECT id FROM printers WHERE host = ? AND port = ? AND id != ?",
+                    (host, port, printer_id),
+                )
+                if existing is not None:
+                    raise DuplicatePrinterError(
+                        f"A printer at {host}:{port} is already added"
+                    )
             assignments = ", ".join(f"{k} = ?" for k in fields)
-            self._write(
-                f"UPDATE printers SET {assignments} WHERE id = ?",
-                (*fields.values(), printer_id),
-            )
+            try:
+                self._write(
+                    f"UPDATE printers SET {assignments} WHERE id = ?",
+                    (*fields.values(), printer_id),
+                )
+            except sqlite3.IntegrityError as err:  # the unique index caught a race
+                if address is None:
+                    raise
+                host, port = address
+                raise DuplicatePrinterError(
+                    f"A printer at {host}:{port} is already added"
+                ) from err
         return self.get_printer(printer_id)
+
+    def _updated_address(
+        self, printer_id: int, fields: dict[str, Any]
+    ) -> tuple[str, int] | None:
+        """The (host, port) an update would leave a printer at, or None when the
+        update does not touch the address or the printer does not exist."""
+        if "host" not in fields and "port" not in fields:
+            return None
+        current = self.get_printer(printer_id)
+        if current is None:
+            return None
+        return (fields.get("host", current["host"]), fields.get("port", current["port"]))
 
     def set_bed_clear(self, printer_id: int, clear: bool) -> None:
         self._write("UPDATE printers SET bed_clear = ? WHERE id = ?", (int(clear), printer_id))
