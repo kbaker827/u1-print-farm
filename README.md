@@ -33,35 +33,43 @@ open the dashboard from any browser on your network.
 - **Library and history**: thumbnails from the G-code, estimated times, and
   a history of finished, failed and cancelled prints with "print again".
 
-## Install
+## Download
+
+Get the latest release from the
+[Releases page](https://github.com/kbaker827/u1-print-farm/releases/latest).
+No Python needed:
+
+| System | File | Run it |
+|---|---|---|
+| Windows 10/11 | `u1farm-…-windows-x64.zip` | Unzip it and double-click `u1farm.exe`. |
+| macOS, Apple silicon | `u1farm-…-macos-arm64.tar.gz` | Unpack it. Run `xattr -d com.apple.quarantine u1farm` once (the app is not signed), then `./u1farm`. |
+| Linux x64 | `u1farm-…-linux-x64.tar.gz` | `./u1farm --open` |
+| Linux arm64 (Raspberry Pi 4/5) | `u1farm-…-linux-arm64.tar.gz` | `./u1farm --host 0.0.0.0 --token <secret>` |
+
+Started with no options, the app opens the dashboard at
+<http://127.0.0.1:8420>. Data (an SQLite database and the uploaded G-code)
+is kept in `~/.u1farm`. Change this with `--data-dir`. On Windows,
+SmartScreen may warn about the unsigned app: click "More info", then
+"Run anyway".
+
+### Docker (amd64 and arm64)
+
+```bash
+docker run -d --name u1farm --restart unless-stopped -p 8420:8420 \
+  -v u1farm-data:/data -e U1FARM_TOKEN=change-me \
+  ghcr.io/kbaker827/u1-print-farm:latest
+```
+
+Or set the token in [docker-compose.yml](docker-compose.yml) and run
+`docker compose up -d`.
+
+### With Python (any OS, including Intel Macs)
 
 Needs Python 3.11 or newer.
 
 ```bash
 pip install git+https://github.com/kbaker827/u1-print-farm.git
 u1farm --open
-```
-
-The dashboard opens at <http://127.0.0.1:8420>. Data (an SQLite database
-and the uploaded G-code) is kept in `~/.u1farm`. Change this with
-`--data-dir`.
-
-### Windows quick start
-
-Install Python from python.org (tick "Add python.exe to PATH"), then in
-PowerShell:
-
-```powershell
-py -m pip install git+https://github.com/kbaker827/u1-print-farm.git
-u1farm --open
-```
-
-### Docker
-
-```bash
-docker build -t u1farm .
-docker run -d --name u1farm -p 8420:8420 -v u1farm-data:/data \
-  -e U1FARM_TOKEN=change-me u1farm
 ```
 
 ## Use it
@@ -108,6 +116,13 @@ A simulator serves fake U1s that print sped up:
 python -m u1farm.simulator --count 3     # printers on 127.0.0.1:7125-7127
 u1farm --open                            # add them with host 127.0.0.1
 ```
+
+## Releasing
+
+Set the version in `pyproject.toml` and `u1farm/__init__.py`, add a section
+to `CHANGELOG.md`, then push a tag such as `v0.2.0`. The release workflow
+tests everything, builds the Windows, macOS and Linux apps, the Python
+package and the Docker image, and publishes the release.
 
 ## Development
 

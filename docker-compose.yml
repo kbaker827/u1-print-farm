@@ -1,0 +1,14 @@
+# docker compose up -d   then open http://<this-machine>:8420
+services:
+  u1farm:
+    image: ghcr.io/kbaker827/u1-print-farm:latest
+    restart: unless-stopped
+    ports:
+      - "8420:8420"
+    environment:
+      # Required: the dashboard asks for this once per browser
+      U1FARM_TOKEN: change-me-to-a-long-random-secret
+    volumes:
+      - u1farm-data:/data
+volumes:
+  u1farm-data:

@@ -1,0 +1,169 @@
+name: release
+
+# Push a tag like v0.1.0 to build every package and publish a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: version
+        name: Tag matches the package version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          if [ "$tag" != "$pkg" ]; then echo "tag $tag != pyproject $pkg"; exit 1; fi
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+      - run: pip install -e ".[test]"
+      - run: pytest -q
+
+  binaries:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: macos-latest
+            target: macos-arm64
+          - os: ubuntu-22.04
+            target: linux-x64
+          - os: ubuntu-22.04-arm
+            target: linux-arm64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: u1farm-${{ needs.check.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . pyinstaller
+      - name: Build standalone app
+        run: >
+          pyinstaller --noconfirm --clean --onefile --name u1farm
+          --add-data "u1farm/static:u1farm/static"
+          --collect-submodules uvicorn --collect-submodules websockets
+          packaging/launcher.py
+      - name: Smoke test
+        run: |
+          exe=dist/u1farm; [ -f dist/u1farm.exe ] && exe=dist/u1farm.exe
+          "$exe" --version
+          "$exe" --port 8431 --data-dir "$RUNNER_TEMP/farm" &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8431/api/info && break; sleep 1; done
+          curl -sf http://127.0.0.1:8431/ | grep -q "<title>U1 Farm"
+          curl -sf -o /dev/null http://127.0.0.1:8431/app.js
+          kill %1 || true
+      - name: Package
+        run: |
+          mkdir "$NAME"
+          cp README.md LICENSE "$NAME"/
+          if [ -f dist/u1farm.exe ]; then
+            cp dist/u1farm.exe "$NAME"/
+            7z a -tzip "$NAME.zip" "$NAME" > /dev/null
+          else
+            cp dist/u1farm "$NAME"/ && chmod +x "$NAME/u1farm"
+            tar -czf "$NAME.tar.gz" "$NAME"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            ${{ env.NAME }}.zip
+            ${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+
+  python:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build && python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package
+          path: dist/*
+          if-no-files-found: error
+
+  docker:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Build and smoke test (amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: u1farm:test
+      - run: |
+          docker run -d --name smoke -p 8432:8420 -e U1FARM_TOKEN=ci u1farm:test
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8432/api/info && break; sleep 1; done
+          curl -sf http://127.0.0.1:8432/api/info | grep -q '"token_required":true'
+          docker rm -f smoke
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.check.outputs.version }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.licenses=MIT
+
+  release:
+    needs: [check, binaries, python, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums and notes
+        run: |
+          cp docker-compose.yml assets/
+          (cd assets && sha256sum * > SHA256SUMS.txt)
+          version="${{ needs.check.outputs.version }}"
+          awk -v v="$version" '$0 ~ "^## " v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" assets/* --title "U1 Farm $GITHUB_REF_NAME" --notes-file notes.md
