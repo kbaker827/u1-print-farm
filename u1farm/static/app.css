@@ -51,9 +51,7 @@ button, input, select { font: inherit; color: inherit; }
 .brand { display: flex; align-items: center; gap: 12px; }
 .brand h1 { font-size: 20px; font-weight: 700; }
 .brand-sub { margin: 0; font-size: 12px; color: #b9b2a3; letter-spacing: .04em; text-transform: uppercase; }
-.brand-mark { display: grid; grid-template-columns: repeat(2, 11px); gap: 3px; }
-.brand-mark i { width: 11px; height: 11px; background: var(--paper); border-radius: 2px; }
-.brand-mark i:first-child { background: var(--signal); }
+.brand-mark { display: block; width: 36px; height: 36px; border-radius: 8px; box-shadow: 0 0 0 1px #3a3631; }
 
 .tally { display: flex; gap: 26px; margin: 0; justify-content: center; }
 .tally div { display: flex; flex-direction: column-reverse; }

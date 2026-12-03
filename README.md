@@ -1,4 +1,14 @@
-# U1 Farm
+<p align="center">
+  <img src="docs/logo.svg" alt="U1 Farm" width="560">
+</p>
+
+<p align="center">
+  <a href="https://github.com/kbaker827/u1-print-farm/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/kbaker827/u1-print-farm?color=ff5a1f"></a>
+  <a href="https://github.com/kbaker827/u1-print-farm/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/kbaker827/u1-print-farm/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/kbaker827/u1-print-farm/pkgs/container/u1-print-farm"><img alt="Docker image" src="https://img.shields.io/badge/docker-ghcr.io-1b1a17?logo=docker"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/kbaker827/u1-print-farm?color=1b1a17"></a>
+</p>
+
 
 A print farm manager for **Snapmaker U1** printers. Watch every printer on
 one screen, keep a queue of jobs, and send the next job to the next free U1
