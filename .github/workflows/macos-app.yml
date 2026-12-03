@@ -1,0 +1,62 @@
+name: macos-app
+
+# Build and test the macOS app and disk image when their files change, so a
+# release does not find the problems. The DMG is kept as a run artifact.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "u1farm/__main__.py"
+      - "u1farm/desktop.py"
+      - "u1farm/api.py"
+      - "u1farm/static/**"
+      - "pyproject.toml"
+      - ".github/workflows/macos-app.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packaging/**"
+      - "u1farm/__main__.py"
+      - "u1farm/desktop.py"
+      - "u1farm/api.py"
+      - "u1farm/static/**"
+      - "pyproject.toml"
+      - ".github/workflows/macos-app.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . pyinstaller
+      - name: Build the app and disk image
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          bash packaging/macos/build_dmg.sh "$version" u1farm-dev-macos-arm64
+      - name: Smoke test
+        run: bash packaging/macos/smoke_test.sh "build/macos/dist/U1 Farm.app"
+      - name: Check the disk image contents
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/u1dmg u1farm-dev-macos-arm64.dmg
+          ls -la /tmp/u1dmg
+          test -x "/tmp/u1dmg/U1 Farm.app/Contents/MacOS/U1 Farm"
+          test -L /tmp/u1dmg/Applications
+          test -x "/tmp/u1dmg/U1 Farm.app/Contents/MacOS/launcher"
+          plist="/tmp/u1dmg/U1 Farm.app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c "Print :LSUIElement" "$plist")" = true
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$plist")" = launcher
+          codesign --verify --deep --strict "/tmp/u1dmg/U1 Farm.app"
+          hdiutil detach /tmp/u1dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: u1farm-dev-macos-arm64-dmg
+          path: u1farm-dev-macos-arm64.dmg
+          if-no-files-found: error

@@ -1,0 +1,24 @@
+U1 Farm for macOS
+=================
+
+1. Drag "U1 Farm" onto the Applications folder.
+
+2. Open U1 Farm from Applications. The first time, macOS says it cannot
+   check the app, because it is not signed with an Apple developer ID:
+   - click Done (or Cancel),
+   - open System Settings > Privacy & Security,
+   - scroll down and click "Open Anyway" next to U1 Farm,
+   - open U1 Farm again and click Open.
+   This is needed only once.
+
+3. The dashboard opens in your browser at http://127.0.0.1:8420.
+   U1 Farm keeps running in the background (it has no Dock icon).
+   Opening it again shows the dashboard. To stop it, use
+   Settings > Quit U1 Farm in the dashboard.
+
+Your printers, queue and files are kept in the .u1farm folder in your
+home folder, with a log in .u1farm/u1farm.log.
+
+To open the farm to other computers on your network, run the command-line
+version instead (u1farm-...-macos-arm64.tar.gz) with --host 0.0.0.0 and
+--token. See https://github.com/kbaker827/u1-print-farm

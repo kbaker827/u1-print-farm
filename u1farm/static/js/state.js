@@ -6,6 +6,7 @@ export const STATE_LABELS = {
 };
 
 export const ui = {
+  info: null,         // the /api/info reply (version, token_required, can_quit)
   state: null,        // the last /api/state reply
   files: [],
   filter: "all",

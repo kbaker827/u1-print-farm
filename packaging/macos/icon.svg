@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- macOS app icon: the U1 Farm mark on Apple's 824 px icon grid -->
+  <defs>
+    <g id="bay">
+      <rect x="0" y="0" width="52" height="52" rx="9"/>
+      <rect fill="#1b1a17" x="7" y="8" width="38" height="5" rx="2.5"/>
+      <path fill="#1b1a17" d="M21 13h10l-5 8z"/>
+      <rect fill="#1b1a17" x="7" y="42" width="38" height="3.5" rx="1.75"/>
+    </g>
+  </defs>
+  <g transform="translate(100 100) scale(5.15) translate(-10 -10)">
+    <rect fill="#1b1a17" x="10" y="10" width="160" height="160" rx="36"/>
+    <use href="#bay" fill="#ff5a1f" x="34" y="34"/>
+    <g fill="#1b1a17">
+      <rect x="44" y="70" width="32" height="5" rx="1"/>
+      <rect x="48" y="64" width="24" height="5" rx="1"/>
+      <rect x="52" y="58" width="16" height="5" rx="1"/>
+    </g>
+    <use href="#bay" fill="#f3efe6" x="94" y="34"/>
+    <use href="#bay" fill="#f3efe6" x="34" y="94"/>
+    <use href="#bay" fill="#f3efe6" x="94" y="94"/>
+  </g>
+</svg>

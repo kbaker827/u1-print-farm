@@ -53,6 +53,7 @@ export function openSettings() {
   $("slicer-url").textContent = location.origin;
   $("slicer-key").textContent = token() ? "your access token" : "anything (no token is set)";
   $("forget-token").hidden = !token();
+  $("app-row").hidden = !ui.info?.can_quit;
   $("settings-dialog").showModal();
 }
 
@@ -109,6 +110,22 @@ export function forgetToken() {
   if (!confirm("Forget the access token on this browser? You will be asked for it again.")) return;
   clearToken();
   location.reload();
+}
+
+/** Stop the desktop app's server, then cover the page: nothing on it works any more. */
+export async function quitApp(e, onStopped) {
+  if (!confirm("Quit U1 Farm? No new jobs are sent until you open it again. Prints already running carry on.")) return;
+  await busy(e.currentTarget, async () => {
+    try {
+      await api("/api/quit", { method: "POST" });
+    } catch (err) {
+      $("settings-error").textContent = err.message;
+      return;
+    }
+    $("settings-dialog").close();
+    onStopped();
+    $("stopped").hidden = false;
+  });
 }
 
 // Access token --------------------------------------------------------------------

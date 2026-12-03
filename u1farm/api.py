@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import mimetypes
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -116,7 +117,10 @@ def create_app(
     run_farm: bool = True,
     http_transport: httpx.AsyncBaseTransport | None = None,
     prober: Prober = probe,
+    on_quit: Callable[[], None] | None = None,
 ) -> FastAPI:
+    """The farm's web app. on_quit, when given, lets the dashboard stop the
+    server (the desktop app has no terminal to stop it from)."""
     data_dir.mkdir(parents=True, exist_ok=True)
     files_dir = data_dir / "files"
     files_dir.mkdir(exist_ok=True)
@@ -205,7 +209,15 @@ def create_app(
 
     @app.get("/api/info")
     def info() -> dict[str, Any]:
-        return {"version": __version__, "token_required": bool(token)}
+        return {"version": __version__, "token_required": bool(token), "can_quit": on_quit is not None}
+
+    @app.post("/api/quit", status_code=202)
+    def quit_app() -> dict[str, Any]:
+        if on_quit is None:
+            raise HTTPException(404, "this farm is not running as a desktop app")
+        farm.log("quit", "U1 Farm is stopping (quit from the dashboard)")
+        on_quit()
+        return {"stopping": True}
 
     @app.get("/api/state")
     def state() -> dict[str, Any]:

@@ -15,7 +15,7 @@ import {
   renderEvents, renderHistory, renderLibrary, renderQueue, setQueueDialogOpener, wireQueueDrop,
 } from "./queue.js";
 import {
-  addTarget, askForToken, forgetToken, openSettings, saveSettings, submitToken, testNotifications,
+  addTarget, askForToken, forgetToken, openSettings, quitApp, saveSettings, submitToken, testNotifications,
 } from "./settings.js";
 import { loadStats } from "./stats.js";
 import { ui } from "./state.js";
@@ -81,6 +81,7 @@ async function start() {
     setTimeout(start, SLOW_POLL_MS);
     return;
   }
+  ui.info = info;
   $("version").textContent = `U1 Farm ${info.version}`;
   if (info.token_required && !token()) { askForToken(); return; }
   try {
@@ -119,6 +120,7 @@ function wireDialogs() {
   $("add-target").addEventListener("click", addTarget);
   $("test-notify").addEventListener("click", testNotifications);
   $("forget-token").addEventListener("click", forgetToken);
+  $("quit-app").addEventListener("click", (e) => quitApp(e, stop));
   $("token-form").addEventListener("submit", (e) => submitToken(e, start));
   // The token dialog cannot be dismissed: nothing works without the token
   $("token-dialog").addEventListener("cancel", (e) => e.preventDefault());

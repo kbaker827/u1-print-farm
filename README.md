@@ -69,7 +69,8 @@ No Python needed:
 | System | File | Run it |
 |---|---|---|
 | Windows 10/11 | `u1farm-…-windows-x64.zip` | Unzip it and double-click `u1farm.exe`. |
-| macOS, Apple silicon | `u1farm-…-macos-arm64.tar.gz` | Unpack it. Run `xattr -d com.apple.quarantine u1farm` once (the app is not signed), then `./u1farm`. |
+| macOS, Apple silicon | `u1farm-…-macos-arm64.dmg` | Open it and drag **U1 Farm** to Applications. See "macOS app" below. |
+| macOS, command line | `u1farm-…-macos-arm64.tar.gz` | Unpack it. Run `xattr -d com.apple.quarantine u1farm` once (the app is not signed), then `./u1farm`. |
 | Linux x64 | `u1farm-…-linux-x64.tar.gz` | `./u1farm --open` |
 | Linux arm64 (Raspberry Pi 4/5) | `u1farm-…-linux-arm64.tar.gz` | `./u1farm --host 0.0.0.0 --token <secret>` |
 
@@ -78,6 +79,19 @@ Started with no options, the app opens the dashboard at
 is kept in `~/.u1farm`. Change this with `--data-dir`. On Windows,
 SmartScreen may warn about the unsigned app: click "More info", then
 "Run anyway".
+
+### macOS app
+
+Open the `.dmg` and drag **U1 Farm** onto Applications. The app is not
+signed with an Apple developer ID, so the first time macOS says it cannot
+check it: click Done, open **System Settings → Privacy & Security**, click
+**Open Anyway** next to U1 Farm, then open it again. This is needed once.
+
+U1 Farm then runs in the background (no Dock icon) and opens the dashboard
+in your browser. Opening the app again shows the dashboard. To stop it, use
+**Settings → Quit U1 Farm**. The log is in `~/.u1farm/u1farm.log`. The app
+only serves this Mac; to open the farm to your network, use the command-line
+version with `--host` and `--token`.
 
 ### Docker (amd64 and arm64)
 

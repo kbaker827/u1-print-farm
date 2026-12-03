@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.1
+
+### Fixed
+
+- **The dashboard did not load from the Python package or the Docker image
+  of 0.2.0**: its JavaScript files were left out of the package. The
+  Windows, macOS and Linux apps were not affected. The release now checks
+  that every dashboard file is in the package and the image.
+
+### New
+
+- **macOS app**: `u1farm-0.2.1-macos-arm64.dmg` holds **U1 Farm.app**. Drag it
+  to Applications and double-click it: the farm runs in the background and
+  the dashboard opens in your browser. Opening it again shows the dashboard,
+  and **Settings → Quit U1 Farm** stops it. The app is not signed with an
+  Apple developer ID: the first time, allow it in System Settings → Privacy &
+  Security ("Open Anyway").
+- `u1farm --app` runs the same desktop mode on any system: output goes to
+  `u1farm.log` in the data folder, and the dashboard can stop the farm.
+
+### Downloads
+
+| System | File | How to run |
+|---|---|---|
+| Windows 10/11 (64-bit) | `u1farm-0.2.1-windows-x64.zip` | Unzip and double-click `u1farm.exe`. |
+| macOS (Apple silicon) | `u1farm-0.2.1-macos-arm64.dmg` | Drag **U1 Farm** to Applications, then open it. |
+| macOS, command line | `u1farm-0.2.1-macos-arm64.tar.gz` | Run `xattr -d com.apple.quarantine u1farm` once, then `./u1farm`. |
+| Linux (x64) | `u1farm-0.2.1-linux-x64.tar.gz` | `./u1farm --open` |
+| Linux (arm64, Raspberry Pi 4/5 64-bit) | `u1farm-0.2.1-linux-arm64.tar.gz` | `./u1farm --host 0.0.0.0 --token <secret>` |
+| Docker (amd64 + arm64) | `ghcr.io/kbaker827/u1-print-farm:0.2.1` | See `docker-compose.yml` |
+| Python 3.11+ (any OS) | `u1farm-0.2.1-py3-none-any.whl` | `pip install u1farm-0.2.1-py3-none-any.whl` |
+
+Check downloads against `SHA256SUMS.txt`. Upgrading from 0.2.0 needs no
+steps; from 0.1.0, see the 0.2.0 notes.
+
 ## 0.2.0
 
 Fixes from a full bug check, and eight new features.

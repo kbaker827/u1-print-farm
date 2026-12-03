@@ -80,12 +80,18 @@ jobs:
             cp dist/u1farm "$NAME"/ && chmod +x "$NAME/u1farm"
             tar -czf "$NAME.tar.gz" "$NAME"
           fi
+      - name: Build the macOS app and disk image
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/macos/build_dmg.sh "${{ needs.check.outputs.version }}" "$NAME"
+          bash packaging/macos/smoke_test.sh "build/macos/dist/U1 Farm.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.NAME }}
           path: |
             ${{ env.NAME }}.zip
             ${{ env.NAME }}.tar.gz
+            ${{ env.NAME }}.dmg
           if-no-files-found: error
 
   python:
@@ -97,6 +103,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install build && python -m build
+      - name: The wheel holds every dashboard file
+        run: |
+          python - <<'PY'
+          import glob, pathlib, zipfile
+          names = set(zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist())
+          wanted = {p.as_posix() for p in pathlib.Path("u1farm/static").rglob("*") if p.is_file()}
+          missing = sorted(wanted - names)
+          assert not missing, f"missing from the wheel: {missing}"
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: python-package
@@ -132,7 +147,11 @@ jobs:
       - run: |
           docker run -d --name smoke -p 8432:8420 -e U1FARM_TOKEN=ci u1farm:test
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8432/api/info && break; sleep 1; done
-          curl -sf http://127.0.0.1:8432/api/info | grep -q '"token_required":true'
+          info=$(curl -sf http://127.0.0.1:8432/api/info)
+          grep -q '"token_required":true' <<< "$info"
+          # the dashboard's files must be in the image, not only the API
+          curl -sf -o /dev/null http://127.0.0.1:8432/js/main.js
+          curl -sf -o /dev/null http://127.0.0.1:8432/app.css
           docker rm -f smoke
       - name: Build and push (amd64 + arm64)
         uses: docker/build-push-action@v6

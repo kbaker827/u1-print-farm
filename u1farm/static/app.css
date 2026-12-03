@@ -290,3 +290,10 @@ dialog input:focus, dialog select:focus { outline: none; border-color: var(--ink
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Shown after the desktop app is quit from the dashboard */
+.stopped { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, var(--paper) 94%, transparent); text-align: center; }
+.stopped[hidden] { display: none; }
+.stopped h2 { font-size: 26px; margin-bottom: 8px; }
+.stopped p { color: var(--ink-2); }

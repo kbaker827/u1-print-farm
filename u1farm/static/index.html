@@ -212,6 +212,11 @@
         <p class="muted small">Prometheus metrics are at <code>/metrics</code>; a summary for Home Assistant REST sensors is at <code>/api/summary</code>.</p>
         <button class="btn small ghost" type="button" id="forget-token" hidden>Forget the access token on this browser</button>
       </fieldset>
+      <fieldset id="app-row" hidden>
+        <legend>This app</legend>
+        <p class="muted small">U1 Farm runs in the background while you use the dashboard. Quitting stops sending jobs; prints already running carry on.</p>
+        <button class="btn small danger ghost" type="button" id="quit-app">Quit U1 Farm</button>
+      </fieldset>
       <p class="form-error" id="settings-error" role="alert"></p>
       <p class="form-ok" id="settings-ok" role="status"></p>
       <div class="dialog-actions">
@@ -231,6 +236,13 @@
       <div class="dialog-actions"><span class="spacer"></span><button class="btn" value="save">Unlock</button></div>
     </form>
   </dialog>
+
+  <div class="stopped" id="stopped" hidden>
+    <div>
+      <h2>U1 Farm has stopped</h2>
+      <p>Open U1 Farm again from your Applications folder to carry on.</p>
+    </div>
+  </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
