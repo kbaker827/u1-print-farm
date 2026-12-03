@@ -39,6 +39,16 @@ def test_add_printer_validates_host(client: TestClient):
     assert body["farm_state"] == "offline"  # not polled yet
 
 
+def test_add_printer_rejects_duplicate(client: TestClient):
+    first = client.post("/api/printers", json={"name": "a", "host": "u1-b"})
+    assert first.status_code == 201
+    again = client.post("/api/printers", json={"name": "a again", "host": "u1-b"})
+    assert again.status_code == 409
+    assert "already added" in again.json()["detail"]
+    other_port = client.post("/api/printers", json={"name": "b", "host": "u1-b", "port": 7125})
+    assert other_port.status_code == 201
+
+
 def test_update_and_delete_printer(client: TestClient):
     pid = client.post("/api/printers", json={"name": "a", "host": "u1-a"}).json()["id"]
     resp = client.patch(f"/api/printers/{pid}", json={"enabled": False, "port": 7125})

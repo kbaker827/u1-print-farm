@@ -87,6 +87,10 @@ PRINTER_FIELDS = ("name", "host", "port", "api_key", "enabled", "tags", "spools"
 JSON_PRINTER_FIELDS = ("tags", "spools")
 
 
+class DuplicatePrinterError(ValueError):
+    """A printer with the same host and port is already in the farm."""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
@@ -106,7 +110,39 @@ class Database:
                     # Upgrading from 0.1.0: when each printer was last seen is
                     # unknown, so beds must be confirmed again once
                     self._conn.execute("UPDATE printers SET bed_clear = 0")
+        self._unique_printer_addresses()
         self._conn.commit()
+
+    def _unique_printer_addresses(self) -> None:
+        """One farm entry per printer address (host, port), enforced by an index.
+
+        Two entries for one machine would both poll it and could each be sent
+        a job. Databases from before the index may already hold duplicates:
+        keep the oldest entry, point its jobs at the survivor and drop the
+        rest, so creating the index cannot fail.
+        """
+        duplicates = self._conn.execute(
+            "SELECT host, port, MIN(id) AS keep_id FROM printers "
+            "GROUP BY host, port HAVING COUNT(*) > 1"
+        ).fetchall()
+        for host, port, keep_id in duplicates:
+            self._conn.execute(
+                "UPDATE jobs SET printer_id = ? WHERE printer_id IN "
+                "(SELECT id FROM printers WHERE host = ? AND port = ? AND id != ?)",
+                (keep_id, host, port, keep_id),
+            )
+            self._conn.execute(
+                "UPDATE jobs SET target_printer_id = ? WHERE target_printer_id IN "
+                "(SELECT id FROM printers WHERE host = ? AND port = ? AND id != ?)",
+                (keep_id, host, port, keep_id),
+            )
+            self._conn.execute(
+                "DELETE FROM printers WHERE host = ? AND port = ? AND id != ?",
+                (host, port, keep_id),
+            )
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS printers_host_port ON printers (host, port)"
+        )
 
     def close(self) -> None:
         self._conn.close()
@@ -148,11 +184,21 @@ class Database:
     def add_printer(
         self, name: str, host: str, port: int, api_key: str | None, tags: list[str] | None = None
     ) -> dict[str, Any]:
-        new_id = self._write(
-            "INSERT INTO printers (name, host, port, api_key, tags, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (name, host, port, api_key or None, json.dumps(tags or []), time.time()),
+        existing = self._one(
+            "SELECT id FROM printers WHERE host = ? AND port = ?", (host, port)
         )
+        if existing is not None:
+            raise DuplicatePrinterError(f"A printer at {host}:{port} is already added")
+        try:
+            new_id = self._write(
+                "INSERT INTO printers (name, host, port, api_key, tags, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (name, host, port, api_key or None, json.dumps(tags or []), time.time()),
+            )
+        except sqlite3.IntegrityError as err:  # the unique index caught a race
+            raise DuplicatePrinterError(
+                f"A printer at {host}:{port} is already added"
+            ) from err
         return self.get_printer(new_id)  # type: ignore[return-value]
 
     def update_printer(self, printer_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
