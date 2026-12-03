@@ -182,7 +182,6 @@ def create_app(
             return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
         if token and is_api and request.url.path != "/api/info":
             supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            supplied = supplied or request.query_params.get("token", "")
             if not hmac.compare_digest(supplied.encode(), token.encode()):
                 return JSONResponse({"detail": "access token required"}, status_code=401)
         response = await call_next(request)

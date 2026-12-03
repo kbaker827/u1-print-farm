@@ -8,6 +8,7 @@ import logging
 import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -83,6 +84,14 @@ class MoonrakerClient:
                 data={"root": "gcodes"},
                 timeout=UPLOAD_TIMEOUT,
             )
+
+    async def delete_file(self, remote_name: str) -> None:
+        """Delete a file from the printer's gcodes folder; a missing file is fine."""
+        try:
+            await self._request("DELETE", f"/server/files/gcodes/{quote(remote_name)}")
+        except PrinterError as err:
+            if "HTTP 404" not in str(err):
+                raise
 
     async def start_print(self, remote_name: str) -> None:
         await self._request("POST", "/printer/print/start", params={"filename": remote_name})

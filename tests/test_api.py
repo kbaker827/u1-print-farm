@@ -96,7 +96,7 @@ def test_dispatch_print_and_actions(client: TestClient, fleet: SimFleet):
 
     farm = client.app.state.farm
     client.portal.call(farm.tick)
-    client.portal.call(farm.wait_for_sends)
+    client.portal.call(farm.wait_for_background)
     state = client.get("/api/state").json()
     assert state["printers"][0]["farm_state"] == "printing"
     assert state["printers"][0]["job_id"] == job_id
@@ -110,7 +110,7 @@ def test_dispatch_print_and_actions(client: TestClient, fleet: SimFleet):
     assert client.post(f"/api/printers/{pid}/explode").status_code == 422
 
     client.portal.call(farm.tick)
-    client.portal.call(farm.wait_for_sends)
+    client.portal.call(farm.wait_for_background)
     history = client.get("/api/history").json()
     assert history[0]["status"] == "cancelled"
     assert client.post(f"/api/jobs/{job_id}/requeue").status_code == 200
@@ -138,7 +138,8 @@ def test_token_required(tmp_path: Path, fleet: SimFleet):
         assert c.get("/api/state").status_code == 401
         assert c.get("/api/state", headers={"Authorization": "Bearer wrong"}).status_code == 401
         assert c.get("/api/state", headers={"Authorization": "Bearer s3cret"}).status_code == 200
-        assert c.get("/api/state?token=s3cret").status_code == 200
+        # Never in a URL, where it would end up in history and logs
+        assert c.get("/api/state?token=s3cret").status_code == 401
 
 
 def test_host_validator_is_fast_and_strict():

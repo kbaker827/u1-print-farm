@@ -28,6 +28,8 @@ open the dashboard from any browser on your network.
 - **Controls**: pause, resume, cancel and emergency stop.
 - **Camera**: snapshots from the printer's camera. Works with stock firmware
   (`monitor.jpg`) and with Extended Firmware (`/webcam/`).
+- **Tidy printers**: files the farm uploads are deleted from the printer
+  when their job ends.
 - **Library and history**: thumbnails from the G-code, estimated times, and
   a history of finished, failed and cancelled prints with "print again".
 

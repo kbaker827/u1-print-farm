@@ -72,11 +72,20 @@ printer is unreachable or the farm is stopped still clears the bed-clear
 flag. A farm job is only finished on a state that belongs to its own file;
 if the file never shows up on the printer within 10 minutes, the job fails.
 
+When a farm job ends (or a start fails after the upload), the farm deletes
+its `u1farm_<job>_<name>.gcode` file from the printer, so the U1's storage
+does not fill up. Files the farm did not upload are never touched.
+
 ## Access
 
 With no token, only requests addressed to `127.0.0.1`, `localhost` or `::1`
 are served (this blocks DNS rebinding), and API requests from another site's
 page (a different `Origin`) are refused.
+
+With a token, the dashboard sends it only in the `Authorization` header.
+Images are fetched the same way and shown as blob URLs, so the token never
+appears in a URL, browser history or a proxy log. A `?token=` query is not
+accepted.
 
 ## Camera
 

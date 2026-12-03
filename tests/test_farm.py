@@ -9,7 +9,7 @@ from u1farm.moonraker import PrinterError
 
 async def tick(farm: Farm) -> None:
     await farm.tick()
-    await farm.wait_for_sends()
+    await farm.wait_for_background()
 
 
 def add_job(farm: Farm, materials: str = "PLA;PLA;PETG;PLA", target: int | None = None) -> int:
@@ -63,7 +63,7 @@ async def test_auto_dispatch_off(farm: Farm, fleet: SimFleet, db: Database):
     await tick(farm)
     assert db.get_job(job_id)["status"] == "queued"
     await farm.dispatch()  # "Dispatch now" still works
-    await farm.wait_for_sends()
+    await farm.wait_for_background()
     assert db.get_job(job_id)["status"] == "printing"
 
 
@@ -169,7 +169,7 @@ async def test_concurrent_dispatch_never_sends_a_job_twice(farm: Farm, fleet: Si
     job_id = add_job(farm)
     await farm.tick()
     await asyncio.gather(farm.dispatch(), farm.dispatch())  # e.g. "Dispatch now" mid-upload
-    await farm.wait_for_sends()
+    await farm.wait_for_background()
     printing = [s for s in fleet.printers.values() if s.state == "printing"]
     assert len(printing) == 1
     assert db.get_job(job_id)["status"] == "printing"
@@ -258,3 +258,60 @@ async def test_disabled_printer_is_still_tracked_until_its_print_ends(
     await farm.client(printer).cancel()
     await tick(farm)
     assert db.get_job(job_id)["status"] == "cancelled"
+
+
+async def test_finished_job_file_is_deleted_from_the_printer(farm: Farm, fleet: SimFleet, db: Database):
+    ready_printer(farm, fleet, speed=1e6)
+    job_id = add_job(farm)
+    await tick(farm)
+    remote = db.get_job(job_id)["remote_name"]
+    assert remote in fleet.printers["u1-a"].files
+    await tick(farm)  # done
+    assert db.get_job(job_id)["status"] == "done"
+    assert remote not in fleet.printers["u1-a"].files
+
+
+async def test_file_is_kept_while_the_job_is_still_printing(farm: Farm, fleet: SimFleet, db: Database):
+    ready_printer(farm, fleet)
+    job_id = add_job(farm)
+    await tick(farm)
+    await tick(farm)
+    assert db.get_job(job_id)["remote_name"] in fleet.printers["u1-a"].files
+
+
+async def test_upload_kept_on_printer_is_removed_when_start_fails(
+    farm: Farm, fleet: SimFleet, db: Database
+):
+    ready_printer(farm, fleet)
+    sim = fleet.printers["u1-a"]
+    real_factory = fleet.factory
+
+    def refusing_start(p: dict):
+        client = real_factory(p)
+
+        async def refuse(name: str) -> None:
+            raise PrinterError("u1-a: HTTP 400: Klippy not ready")
+
+        client.start_print = refuse
+        return client
+
+    farm._client_factory = refusing_start
+    job_id = add_job(farm)
+    await tick(farm)
+    assert db.get_job(job_id)["status"] == "queued"
+    assert sim.files == {}
+
+
+async def test_cleanup_failure_is_reported_not_raised(farm: Farm, fleet: SimFleet, db: Database):
+    printer = ready_printer(farm, fleet)
+    del fleet.printers["u1-a"]
+    farm._clients.clear()
+    await farm._remove_remote(printer, "u1farm_1_x.gcode")
+    assert farm.events[0]["kind"] == "cleanup_error"
+
+
+async def test_delete_of_missing_file_is_fine(fleet: SimFleet):
+    fleet.add("u1-a")
+    client = fleet.factory({"host": "u1-a", "port": 80})
+    await client.delete_file("not_there.gcode")  # 404 is not an error
+    await client.close()

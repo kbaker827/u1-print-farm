@@ -91,6 +91,15 @@ def create_simulator(printer: SimPrinter | None = None) -> FastAPI:
         sim.files[file.filename or "upload.gcode"] = parse_text(data).estimated_seconds or 1800
         return {"result": "success", "item": {"path": file.filename, "root": root}}
 
+    @app.delete("/server/files/gcodes/{filename}")
+    def delete_file(filename: str) -> dict:
+        if filename not in sim.files:
+            raise HTTPException(404, f"File {filename} does not exist")
+        if sim.state in ("printing", "paused") and sim.filename == filename:
+            raise HTTPException(403, "File is loaded, DELETE not permitted")
+        del sim.files[filename]
+        return {"result": {"item": {"path": filename, "root": "gcodes"}, "action": "delete_file"}}
+
     @app.post("/printer/print/start")
     def start(filename: str) -> dict:
         if sim.state in ("printing", "paused"):

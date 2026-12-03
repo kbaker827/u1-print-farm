@@ -51,14 +51,12 @@ function el(tag, attrs = {}, ...children) {
 
 function token() { return localStorage.getItem(TOKEN_KEY) || ""; }
 
-function withToken(url) {
-  const t = token();
-  return t ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(t)}` : url;
+function authHeaders() {
+  return token() ? { Authorization: `Bearer ${token()}` } : {};
 }
 
 async function api(path, { method = "GET", body, form } = {}) {
-  const headers = {};
-  if (token()) headers.Authorization = `Bearer ${token()}`;
+  const headers = authHeaders();
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
@@ -131,7 +129,54 @@ function toolChips(tools) {
     el("span", { class: "chip", title: `T${t.index}${t.grams ? ` · ${t.grams} g` : ""}` },
       swatch(t.color), `T${t.index} ${t.material || "?"}`));
 }
-function thumbUrl(fileId) { return withToken(`/api/files/${fileId}/thumbnail`); }
+// Images ------------------------------------------------------------------
+// With an access token, images are fetched with it in a header and shown as
+// blob URLs, so the token never appears in a URL, history or log.
+
+const thumbCache = new Map(); // thumbnail URL → Promise of a blob URL
+
+async function fetchImage(url) {
+  const resp = await fetch(url, { headers: authHeaders() });
+  if (resp.status === 401) askForToken();
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return URL.createObjectURL(await resp.blob());
+}
+
+function setImage(img, src) {
+  const old = img.src;
+  img.src = src;
+  if (old.startsWith("blob:") && old !== src) URL.revokeObjectURL(old);
+}
+
+/** A thumbnail <img>; fetched once per file and kept. */
+function thumbImg(fileId, cls) {
+  const url = `/api/files/${fileId}/thumbnail`;
+  const img = el("img", { class: cls, alt: "" });
+  if (!token()) { img.src = url; return img; }
+  if (!thumbCache.has(url)) {
+    const pending = fetchImage(url);
+    pending.catch(() => thumbCache.delete(url));
+    thumbCache.set(url, pending);
+  }
+  thumbCache.get(url).then((src) => { img.src = src; }, () => {});
+  return img;
+}
+
+/** Load the next camera frame into an <img>; the first failure shows the placeholder. */
+function loadCamera(img, printerId) {
+  const url = `/api/printers/${printerId}/snapshot?t=${Date.now()}`;
+  const firstLoad = !img.getAttribute("src");
+  if (!token()) {
+    if (firstLoad) { img.src = url; return; }
+    const next = new Image();
+    next.onload = () => { img.src = next.src; };
+    next.src = url;
+    return;
+  }
+  fetchImage(url).then((src) => setImage(img, src), () => {
+    if (firstLoad) img.dispatchEvent(new Event("error"));
+  });
+}
 
 // Printers -------------------------------------------------------------------
 
@@ -141,11 +186,15 @@ function cardView(p, job) {
   const mode = ui.viewMode.get(p.id) || "job";
   const view = el("div", { class: "printer-view" });
   if (mode === "camera") {
-    const img = el("img", { alt: `${p.name} camera`, src: withToken(`/api/printers/${p.id}/snapshot?t=${Date.now()}`) });
-    img.addEventListener("error", () => img.replaceWith(el("div", { class: "placeholder" }, "Camera not available")), { once: true });
+    // The frame is loaded by renderPrinters, unless it keeps the card's previous one
+    const img = el("img", { alt: `${p.name} camera`, "data-camera": p.id });
+    img.addEventListener("error", () => {
+      if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+      img.replaceWith(el("div", { class: "placeholder" }, "Camera not available"));
+    }, { once: true });
     view.append(img);
   } else if (job && job.has_thumbnail) {
-    view.append(el("img", { class: "thumb", alt: "", src: thumbUrl(job.file_id) }));
+    view.append(thumbImg(job.file_id, "thumb"));
   } else {
     const text = job ? "No preview in this file" : (p.status.filename ? "Started outside the farm" : "No job");
     view.append(el("div", { class: "placeholder" }, text));
@@ -246,12 +295,14 @@ function renderPrinters(force = false) {
     const inUse = cached && cached.node.isConnected
       && (cached.node.matches(":hover") || cached.node.contains(document.activeElement));
     if (!force && inUse && cached.state === p.farm_state) continue;
-    const keepCamera = cached && !force && ui.viewMode.get(p.id) === "camera";
     const node = renderCard(p);
-    if (keepCamera) {
-      const oldImg = cached.node.querySelector(".printer-view img");
-      const newView = node.querySelector(".printer-view");
-      if (oldImg) newView.replaceChild(oldImg, newView.querySelector("img, .placeholder"));
+    const oldImg = cached && cached.node.querySelector(".printer-view img[data-camera]");
+    const newImg = node.querySelector(".printer-view img[data-camera]");
+    if (oldImg && newImg && !force) {
+      newImg.replaceWith(oldImg); // keep the current frame: no flicker, no extra fetch
+    } else {
+      if (oldImg && oldImg.src.startsWith("blob:")) URL.revokeObjectURL(oldImg.src);
+      if (newImg) loadCamera(newImg, p.id);
     }
     ui.cards.set(p.id, { signature, node, state: p.farm_state });
   }
@@ -263,11 +314,8 @@ function refreshCameras() {
   for (const [id, mode] of ui.viewMode) {
     if (mode !== "camera") continue;
     const card = ui.cards.get(id);
-    const img = card && card.node.querySelector(".printer-view img");
-    if (!img) continue;
-    const next = new Image();
-    next.onload = () => { img.src = next.src; };
-    next.src = withToken(`/api/printers/${id}/snapshot?t=${Date.now()}`);
+    const img = card && card.node.querySelector(".printer-view img[data-camera]");
+    if (img && img.getAttribute("src")) loadCamera(img, id);
   }
 }
 
@@ -314,7 +362,7 @@ function renderQueue() {
   $("queue-empty").hidden = queue.length > 0;
   $("queue").replaceChildren(...queue.map((job, i) => {
     const li = el("li", { draggable: "true", "data-id": job.id },
-      job.has_thumbnail ? el("img", { class: "mini-thumb", alt: "", src: thumbUrl(job.file_id) }) : el("div", { class: "mini-thumb" }),
+      job.has_thumbnail ? thumbImg(job.file_id, "mini-thumb") : el("div", { class: "mini-thumb" }),
       el("div", { class: "item-main" },
         el("div", { class: "item-name", title: job.file_name }, job.file_name),
         el("div", { class: "item-meta" },
@@ -343,7 +391,7 @@ function renderQueue() {
 
 function renderLibrary() {
   $("library").replaceChildren(...ui.files.map((f) => el("li", {},
-    f.has_thumbnail ? el("img", { class: "mini-thumb", alt: "", src: thumbUrl(f.id) }) : el("div", { class: "mini-thumb" }),
+    f.has_thumbnail ? thumbImg(f.id, "mini-thumb") : el("div", { class: "mini-thumb" }),
     el("div", { class: "item-main" },
       el("div", { class: "item-name", title: f.name }, f.name),
       el("div", { class: "item-meta" }, el("span", {}, bytes(f.size)), el("span", {}, duration(f.meta.estimated_seconds)), toolChips(f.meta.tools))),

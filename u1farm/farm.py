@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -55,7 +55,7 @@ class Farm:
         self._hold_until: dict[int, float] = {}
         self._dispatching: set[int] = set()
         self._dispatch_lock = asyncio.Lock()
-        self._sends: set[asyncio.Task] = set()
+        self._background: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
         self.events: deque[dict[str, Any]] = deque(maxlen=MAX_EVENTS)
 
@@ -74,7 +74,7 @@ class Farm:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        await self.wait_for_sends()
+        await self.wait_for_background()
         for _, client in self._clients.values():
             await client.close()
         self._clients.clear()
@@ -163,6 +163,8 @@ class Farm:
         self.db.finish_job(job["id"], result, error)
         self.db.set_bed_clear(pid, False)
         self.log("job_" + result, f"{job['file_name']} on {printer['name']}: {result}", pid)
+        if job["remote_name"]:
+            self._spawn(self._remove_remote(printer, job["remote_name"]))
 
     @staticmethod
     def _job_result(job: dict[str, Any], new: PrinterStatus, ended: bool) -> str | None:
@@ -214,13 +216,25 @@ class Farm:
                 self.db.claim_job(job["id"], printer["id"], remote_file_name(job["id"], job["file_name"]))
                 self.db.set_bed_clear(printer["id"], False)
                 self._dispatching.add(printer["id"])
-                task = asyncio.create_task(self._send(printer, job))
-                self._sends.add(task)
-                task.add_done_callback(self._sends.discard)
+                self._spawn(self._send(printer, job))
 
-    async def wait_for_sends(self) -> None:
-        while self._sends:
-            await asyncio.gather(*list(self._sends), return_exceptions=True)
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run an upload or clean-up without holding up polling."""
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def wait_for_background(self) -> None:
+        while self._background:
+            await asyncio.gather(*list(self._background), return_exceptions=True)
+
+    async def _remove_remote(self, printer: dict[str, Any], remote: str) -> None:
+        """Delete a farm-uploaded file from the printer, so its storage does not fill up."""
+        try:
+            await self.client(printer).delete_file(remote)
+        except PrinterError as err:
+            self.log("cleanup_error", f"{printer['name']}: could not delete {remote}: {err}",
+                     printer["id"])
 
     async def _started_anyway(self, client: MoonrakerClient, remote: str) -> bool:
         """After a failed start command: did the printer start the file anyway?"""
@@ -248,6 +262,8 @@ class Farm:
             else:
                 self.db.set_bed_clear(pid, True)
                 self.db.mark_job_failed_to_start(job["id"], str(err))
+                if uploaded:
+                    self._spawn(self._remove_remote(printer, remote))
                 self._hold_until[pid] = time.time() + DISPATCH_HOLD_SECONDS
                 self.log("dispatch_error", f"{job['file_name']} \u2192 {printer['name']}: {err}", pid)
         else:
