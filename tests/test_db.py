@@ -1,6 +1,9 @@
+import sqlite3
+from pathlib import Path
+
 import pytest
 
-from u1farm.db import Database
+from u1farm.db import SCHEMA, Database, DuplicatePrinterError
 
 
 def add_file(db: Database, name: str = "a.gcode") -> int:
@@ -91,3 +94,43 @@ def test_settings_defaults_and_unknown_keys(db: Database):
     assert settings["match_colors"] is False and settings["notifications"] == []
     assert db.update_settings({"auto_dispatch": False, "nope": 1})["auto_dispatch"] is False
     assert "nope" not in db.settings()
+
+
+def test_add_printer_rejects_duplicate_address(db: Database):
+    db.add_printer("U1 A", "10.0.0.5", 80, None)
+    with pytest.raises(DuplicatePrinterError):
+        db.add_printer("U1 A again", "10.0.0.5", 80, None)
+    # The same host on another port is a different Moonraker address
+    other = db.add_printer("U1 A alt port", "10.0.0.5", 7125, None)
+    assert other["port"] == 7125
+    assert len(db.list_printers()) == 2
+
+
+def test_migration_dedupes_printers_and_enforces_uniqueness(tmp_path: Path):
+    path = tmp_path / "legacy.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(SCHEMA)  # a database from before the unique index
+    raw.execute("INSERT INTO printers (id, name, host, port, created_at) VALUES (1, 'old', 'h', 80, 1.0)")
+    raw.execute("INSERT INTO printers (id, name, host, port, created_at) VALUES (2, 'dup', 'h', 80, 2.0)")
+    raw.execute(
+        "INSERT INTO files (id, name, stored_name, size, uploaded_at) VALUES (1, 'a.gcode', 's', 1, 1.0)"
+    )
+    raw.execute(
+        "INSERT INTO jobs (id, file_id, position, target_printer_id, printer_id, created_at) "
+        "VALUES (1, 1, 1.0, 2, 2, 1.0)"
+    )
+    raw.commit()
+    raw.close()
+
+    db = Database(path)
+    assert [p["id"] for p in db.list_printers()] == [1]  # the oldest entry survives
+    job = db.get_job(1)
+    assert job["printer_id"] == 1 and job["target_printer_id"] == 1
+    with pytest.raises(DuplicatePrinterError):
+        db.add_printer("third", "h", 80, None)
+    db.close()
+
+    raw = sqlite3.connect(path)
+    with pytest.raises(sqlite3.IntegrityError):  # the index itself enforces it
+        raw.execute("INSERT INTO printers (name, host, port, created_at) VALUES ('raw', 'h', 80, 3.0)")
+    raw.close()

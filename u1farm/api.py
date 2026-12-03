@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__, api_extras
-from .db import Database
+from .db import Database, DuplicatePrinterError
 from .discovery import Prober, probe
 from .farm import ClientFactory, Farm, default_client_factory
 from .gcode import parse_file
@@ -234,7 +234,10 @@ def create_app(
 
     @app.post("/api/printers", status_code=201)
     def add_printer(body: PrinterIn) -> dict[str, Any]:
-        printer = db.add_printer(body.name, body.host, body.port, body.api_key, body.tags)
+        try:
+            printer = db.add_printer(body.name, body.host, body.port, body.api_key, body.tags)
+        except DuplicatePrinterError as err:
+            raise HTTPException(409, str(err)) from err
         farm.log("printer_added", f"{printer['name']} ({printer['host']})", printer["id"])
         return public_printer(farm, printer)
 
