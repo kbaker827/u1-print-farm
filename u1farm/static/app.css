@@ -182,6 +182,10 @@ select.small { border: 1px solid var(--rule); background: var(--card); border-ra
 .item-name { font-weight: 500; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item-meta { font: 11px var(--font-mono); color: var(--ink-2); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .item-meta .warn { color: var(--st-error); }
+.item-meta .held { color: var(--ink-2); font-weight: 600; }
+li.is-held .item-name { opacity: .55; }
+.queue-time { font: 500 12px var(--font-mono); text-transform: none; letter-spacing: 0; opacity: .7; }
+.head-actions { display: flex; gap: 8px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; }
 .chip .swatch { width: 10px; height: 10px; }
 .item-actions { display: flex; gap: 2px; }

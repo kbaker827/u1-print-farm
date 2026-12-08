@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS files (
     size INTEGER NOT NULL,
     meta TEXT NOT NULL DEFAULT '{}',
     has_thumbnail INTEGER NOT NULL DEFAULT 0,
-    uploaded_at REAL NOT NULL
+    uploaded_at REAL NOT NULL,
+    deleted_at REAL
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
     filament_grams REAL,
+    held INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL
@@ -62,6 +64,9 @@ MIGRATIONS = (
     ("jobs", "priority", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "target_tag", "TEXT"),
     ("jobs", "filament_grams", "REAL"),
+    ("jobs", "held", "INTEGER NOT NULL DEFAULT 0"),
+    # A deleted file keeps its row, so the history and statistics of its jobs remain
+    ("files", "deleted_at", "REAL"),
 )
 
 # starting: claimed by a printer, being uploaded and started
@@ -291,10 +296,13 @@ class Database:
         return {**row, "meta": json.loads(row["meta"]), "has_thumbnail": bool(row["has_thumbnail"])}
 
     def get_file(self, file_id: int) -> dict[str, Any] | None:
-        return self._file_row(self._one("SELECT * FROM files WHERE id = ?", (file_id,)))
+        """A file in the library; a deleted one counts as gone."""
+        return self._file_row(
+            self._one("SELECT * FROM files WHERE id = ? AND deleted_at IS NULL", (file_id,))
+        )
 
     def list_files(self) -> list[dict[str, Any]]:
-        rows = self._all("SELECT * FROM files ORDER BY uploaded_at DESC")
+        rows = self._all("SELECT * FROM files WHERE deleted_at IS NULL ORDER BY uploaded_at DESC")
         return [self._file_row(r) for r in rows]  # type: ignore[misc]
 
     def file_in_use(self, file_id: int) -> bool:
@@ -306,20 +314,34 @@ class Database:
         return bool(row and row["n"])
 
     def delete_file(self, file_id: int) -> None:
-        self._write("DELETE FROM jobs WHERE file_id = ?", (file_id,))
-        self._write("DELETE FROM files WHERE id = ?", (file_id,))
+        """Take a file out of the library. Its finished jobs stay in the history."""
+        with self._lock, self._conn:
+            # Queued copies cannot print without the file (the API refuses first)
+            self._conn.execute("DELETE FROM jobs WHERE file_id = ? AND status = 'queued'", (file_id,))
+            remaining = self._conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE file_id = ?", (file_id,)
+            ).fetchone()[0]
+            if remaining:
+                self._conn.execute(
+                    "UPDATE files SET deleted_at = ?, has_thumbnail = 0 WHERE id = ?",
+                    (time.time(), file_id),
+                )
+            else:
+                self._conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
 
     # Jobs ---------------------------------------------------------------
 
     _JOB_SELECT = (
         "SELECT jobs.*, files.name AS file_name, files.meta AS file_meta, "
-        "files.has_thumbnail AS has_thumbnail FROM jobs JOIN files ON files.id = jobs.file_id"
+        "files.has_thumbnail AS has_thumbnail, files.deleted_at IS NOT NULL AS file_deleted "
+        "FROM jobs JOIN files ON files.id = jobs.file_id"
     )
 
     @staticmethod
     def _job_row(row: dict[str, Any]) -> dict[str, Any]:
         meta = json.loads(row.pop("file_meta") or "{}")
-        return {**row, "meta": meta, "has_thumbnail": bool(row["has_thumbnail"])}
+        return {**row, "meta": meta, "has_thumbnail": bool(row["has_thumbnail"]),
+                "file_deleted": bool(row["file_deleted"]), "held": bool(row["held"])}
 
     def add_jobs(
         self,
@@ -362,6 +384,18 @@ class Database:
         )
         return [self._job_row(r) for r in rows]
 
+    def history_with_printers(self, limit: int) -> list[dict[str, Any]]:
+        """Finished jobs, newest first, with the printer's name (for export)."""
+        rows = self._all(
+            "SELECT jobs.id, files.name AS file_name, printers.name AS printer_name, jobs.status, "
+            "jobs.started_at, jobs.finished_at, jobs.filament_grams, jobs.attempts, jobs.last_error "
+            "FROM jobs JOIN files ON files.id = jobs.file_id "
+            "LEFT JOIN printers ON printers.id = jobs.printer_id "
+            f"WHERE jobs.status IN {ENDED} ORDER BY jobs.finished_at DESC LIMIT ?",
+            (limit,),
+        )
+        return rows
+
     def ended_jobs_since(self, since: float) -> list[dict[str, Any]]:
         """Finished jobs, for statistics."""
         return self._all(
@@ -385,10 +419,10 @@ class Database:
         return self._job_row(row) if row else None
 
     def claim_job(self, job_id: int, printer_id: int, remote_name: str) -> bool:
-        """Take a queued job for a printer; False when it is no longer queued."""
+        """Take a queued job for a printer; False when it is no longer queued, or held."""
         return bool(self._change(
             "UPDATE jobs SET status = 'starting', printer_id = ?, remote_name = ?, started_at = ? "
-            "WHERE id = ? AND status = 'queued'",
+            "WHERE id = ? AND status = 'queued' AND held = 0",
             (printer_id, remote_name, time.time(), job_id),
         ))
 
@@ -416,20 +450,28 @@ class Database:
         ))
 
     def finish_job(
-        self, job_id: int, status: str, error: str | None = None, grams: float | None = None
+        self,
+        job_id: int,
+        status: str,
+        error: str | None = None,
+        grams: float | None = None,
+        finished_at: float | None = None,
+        started: bool = True,
     ) -> None:
+        """Record how a job ended. started=False: it never printed, so it has no start
+        time and adds no printing time to the statistics."""
         if status not in JOB_STATUSES:
             raise ValueError(f"unknown job status {status!r}")
         self._write(
             "UPDATE jobs SET status = ?, finished_at = ?, last_error = COALESCE(?, last_error), "
-            "filament_grams = ? WHERE id = ?",
-            (status, time.time(), error, grams, job_id),
+            "filament_grams = ?, started_at = CASE WHEN ? THEN started_at END WHERE id = ?",
+            (status, finished_at or time.time(), error, grams, int(started), job_id),
         )
 
     def requeue_job(self, job_id: int) -> None:
         self._write(
             "UPDATE jobs SET status = 'queued', printer_id = NULL, finished_at = NULL, "
-            "started_at = NULL, filament_grams = NULL WHERE id = ?",
+            "started_at = NULL, filament_grams = NULL, held = 0 WHERE id = ?",
             (job_id,),
         )
 
@@ -438,6 +480,10 @@ class Database:
             "UPDATE jobs SET target_printer_id = ?, target_tag = ? WHERE id = ?",
             (printer_id, tag, job_id),
         )
+
+    def set_job_held(self, job_id: int, held: bool) -> None:
+        """A held job stays in the queue but is not sent to any printer."""
+        self._write("UPDATE jobs SET held = ? WHERE id = ?", (int(held), job_id))
 
     def set_job_priority(self, job_id: int, priority: int) -> None:
         self._write("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
@@ -472,7 +518,13 @@ class Database:
         ))
 
     def clear_history(self) -> None:
-        self._write(f"DELETE FROM jobs WHERE status IN {ENDED}")
+        with self._lock, self._conn:
+            self._conn.execute(f"DELETE FROM jobs WHERE status IN {ENDED}")
+            # Deleted files were only kept for their history
+            self._conn.execute(
+                "DELETE FROM files WHERE deleted_at IS NOT NULL "
+                "AND id NOT IN (SELECT file_id FROM jobs)"
+            )
 
     # Settings -----------------------------------------------------------
 

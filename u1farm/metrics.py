@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from . import __version__
@@ -33,9 +33,9 @@ def _summary(rows: list[dict[str, Any]], window: float) -> dict[str, Any]:
     }
 
 
-def farm_stats(farm: Farm, days: int) -> dict[str, Any]:
+def farm_stats(farm: Farm, days: int, now: float | None = None) -> dict[str, Any]:
     """Jobs, success rate, printing time and filament per printer over the last days."""
-    now = time.time()
+    now = time.time() if now is None else now
     window = days * DAY
     rows = farm.db.ended_jobs_since(now - window)
     by_printer: dict[int | None, list[dict[str, Any]]] = defaultdict(list)
@@ -45,10 +45,13 @@ def farm_stats(farm: Farm, days: int) -> dict[str, Any]:
         {"printer_id": p["id"], "name": p["name"], **_summary(by_printer.get(p["id"], []), window)}
         for p in farm.db.list_printers()
     ]
-    daily: dict[str, dict[str, int]] = {}
-    for offset in range(days - 1, -1, -1):
-        day = datetime.fromtimestamp(now - offset * DAY).strftime("%Y-%m-%d")
-        daily[day] = {"done": 0, "failed": 0, "cancelled": 0}
+    # Counted in calendar days, not 24 hour steps: a daylight saving day is 23
+    # or 25 hours long, and stepping by 24 hours could skip or repeat a date
+    today = datetime.fromtimestamp(now).date()
+    daily: dict[str, dict[str, int]] = {
+        (today - timedelta(days=offset)).isoformat(): {"done": 0, "failed": 0, "cancelled": 0}
+        for offset in range(days - 1, -1, -1)
+    }
     for row in rows:
         day = datetime.fromtimestamp(row["finished_at"]).strftime("%Y-%m-%d")
         if day in daily:
@@ -112,4 +115,6 @@ def summary(farm: Farm) -> dict[str, Any]:
     for p in farm.db.list_printers():
         state = farm_state(farm.status(p["id"]), bool(p["bed_clear"])) if p["enabled"] else "disabled"
         counts[state] += 1
-    return {**counts, "queued": len(farm.db.queued_jobs()), "printers": sum(counts.values())}
+    queue = farm.db.queued_jobs()
+    return {**counts, "queued": len(queue), "held": sum(1 for j in queue if j["held"]),
+            "printers": sum(counts.values())}

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import csv
 import hmac
+import io
 import mimetypes
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -50,6 +53,13 @@ CHUNK = 1024 * 1024
 LOCAL_HOST_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 PROTECTED_PREFIXES = ("/api/", "/metrics")
 OPEN_PATHS = frozenset({"/api/info"})
+MAX_EXPORT_ROWS = 100_000
+# A spreadsheet runs a cell that starts with one of these as a formula
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+CSV_COLUMNS = (
+    "id", "file", "printer", "status", "started", "finished", "duration_s", "filament_g",
+    "attempts", "error",
+)
 
 # Some Windows set-ups map .js to text/plain, which browsers refuse to run with nosniff
 mimetypes.add_type("text/javascript", ".js")
@@ -69,6 +79,32 @@ def _supplied_token(request: Request) -> str:
     if bearer.lower().startswith("bearer "):
         return bearer[7:].strip()
     return request.headers.get("x-api-key", "").strip()
+
+
+def _csv_text(value: Any) -> str:
+    """A cell value that a spreadsheet will not run as a formula."""
+    text = "" if value is None else str(value)
+    return f"'{text}" if text.startswith(FORMULA_STARTS) else text
+
+
+def _iso(ts: float | None) -> str:
+    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds") if ts else ""
+
+
+def history_csv(rows: list[dict[str, Any]]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(CSV_COLUMNS)
+    for r in rows:
+        started, finished = r["started_at"], r["finished_at"]
+        writer.writerow([
+            r["id"], _csv_text(r["file_name"]), _csv_text(r["printer_name"]), r["status"],
+            _iso(started), _iso(finished),
+            int(finished - started) if started and finished else "",
+            "" if r["filament_grams"] is None else r["filament_grams"],
+            r["attempts"], _csv_text(r["last_error"]),
+        ])
+    return out.getvalue()
 
 
 def public_printer(farm: Farm, printer: dict[str, Any]) -> dict[str, Any]:
@@ -293,7 +329,7 @@ def create_app(
 
     @app.post("/api/printers/{printer_id}/{action}")
     async def printer_action(
-        printer_id: int, action: Literal["pause", "resume", "cancel", "estop"]
+        printer_id: int, action: Literal["pause", "resume", "cancel", "estop", "restart"]
     ) -> dict[str, str]:
         printer = get_printer_or_404(printer_id)
         client = farm.client(printer)
@@ -302,6 +338,7 @@ def create_app(
             "resume": client.resume,
             "cancel": client.cancel,
             "estop": client.emergency_stop,
+            "restart": client.firmware_restart,
         }
         try:
             await calls[action]()
@@ -358,7 +395,7 @@ def create_app(
         if body.target_printer_id is not None:
             get_printer_or_404(body.target_printer_id)
         ids = db.add_jobs(body.file_id, body.copies, body.target_printer_id,
-                          (body.target_tag or "").strip() or None, body.priority)
+                          body.target_tag, body.priority)
         farm.log("queued", f"{row['name']} × {body.copies}")
         return {"job_ids": ids}
 
@@ -370,10 +407,11 @@ def create_app(
         if body.set_target:
             if body.target_printer_id is not None:
                 get_printer_or_404(body.target_printer_id)
-            db.set_job_target(job_id, body.target_printer_id,
-                              (body.target_tag or "").strip() or None)
+            db.set_job_target(job_id, body.target_printer_id, body.target_tag)
         if body.priority is not None:
             db.set_job_priority(job_id, body.priority)
+        if body.held is not None:
+            db.set_job_held(job_id, body.held)
         if body.move:
             try:
                 db.move_job(job_id, body.before_job_id)
@@ -395,6 +433,8 @@ def create_app(
         job = db.get_job(job_id)
         if job is None or job["status"] in ("queued", "starting", "printing"):
             raise HTTPException(404, "finished job not found")
+        if job["file_deleted"]:
+            raise HTTPException(409, "its file was deleted: upload it again to print it")
         db.requeue_job(job_id)
         db.move_job(job_id, None)
         return db.get_job(job_id)  # type: ignore[return-value]
@@ -402,6 +442,16 @@ def create_app(
     @app.get("/api/history")
     def history(limit: int = 100) -> list[dict[str, Any]]:
         return db.history(max(1, min(limit, 1000)))
+
+    @app.get("/api/history.csv")
+    def history_export() -> Response:
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        return Response(
+            history_csv(db.history_with_printers(MAX_EXPORT_ROWS)),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="u1farm-history-{stamp}.csv"',
+                     "Cache-Control": "no-store"},
+        )
 
     @app.delete("/api/history", status_code=204)
     def clear_history() -> Response:

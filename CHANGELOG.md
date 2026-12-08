@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A print that ended while the farm was not watching could be recorded as
+  failed**: if the printer was restarted afterwards (switched off overnight,
+  for example), its status no longer showed the print, and the job failed
+  with "the printer did not start the job" and no filament. The farm now
+  reads the printer's own job history and records the real result, end time
+  and filament.
+- **Deleting a file erased its print history** and took its jobs out of the
+  statistics and filament totals. Deleted files now keep their history;
+  "Print again" is replaced by "file deleted".
+- A job that never started counted the whole time from sending it until the
+  farm gave up as printing time, which inflated printing time and
+  utilisation (by days, if the farm was off meanwhile).
+- The daily statistics could skip or repeat a date around a daylight saving
+  change.
+- A job could be sent to a group name that no printer can have (for example
+  with `!` or `/`); it then waited forever. Such names are now refused.
+
+### New
+
+- **Restart Klipper** on a printer in an error state, for example after an
+  emergency stop.
+- **Hold** a queued job: it keeps its place but is not sent until released.
+  `/api/summary` reports `held`.
+- **Export CSV** of the history (`GET /api/history.csv`). Cells that a
+  spreadsheet would run as a formula are escaped.
+- Printer cards show when the print should finish; the queue shows its total
+  printing time (held jobs not counted).
+
 ## 0.2.1
 
 ### Fixed

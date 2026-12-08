@@ -24,6 +24,8 @@ SNAPSHOT_PATH = "/webcam/snapshot.jpg"
 MONITOR_PATH = "/server/files/camera/monitor.jpg"
 MONITOR_WAIT_SECONDS = 6.0
 MONITOR_FRESH_SECONDS = 10.0
+# How many of the printer's newest history entries are searched for a farm job
+HISTORY_LOOKUP = 50
 
 
 class PrinterError(Exception):
@@ -116,6 +118,21 @@ class MoonrakerClient:
         start = jobs[0].get("start_time")
         return float(start) if isinstance(start, (int, float)) else None
 
+    async def history_entry(self, filename: str) -> dict | None:
+        """The newest entry in the printer's job history for a file, or None."""
+        resp = await self._request(
+            "GET", "/server/history/list", params={"limit": HISTORY_LOOKUP, "order": "desc"}
+        )
+        try:
+            jobs = resp.json()["result"]["jobs"]
+        except (ValueError, KeyError, TypeError) as err:
+            raise PrinterError(f"{self.host}: unexpected history reply", resp.status_code) from err
+        if not isinstance(jobs, list):
+            raise PrinterError(f"{self.host}: unexpected history reply", resp.status_code)
+        return next(
+            (j for j in jobs if isinstance(j, dict) and j.get("filename") == filename), None
+        )
+
     async def upload(self, path: Path, remote_name: str) -> None:
         with path.open("rb") as fh:
             await self._request(
@@ -150,6 +167,10 @@ class MoonrakerClient:
 
     async def emergency_stop(self) -> None:
         await self._request("POST", "/printer/emergency_stop")
+
+    async def firmware_restart(self) -> None:
+        """Restart Klipper, e.g. after an emergency stop or an error shutdown."""
+        await self._request("POST", "/printer/firmware_restart", timeout=START_TIMEOUT)
 
     # Camera -------------------------------------------------------------
 
