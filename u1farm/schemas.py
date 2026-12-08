@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from .db import NOTIFY_EVENTS
+from .schedule import normalize_clock
 
 _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _TAG = re.compile(r"[\w .-]{1,24}")
@@ -211,11 +212,18 @@ class SettingsIn(BaseModel):
     notifications: list[NotifyTarget] | None = Field(default=None, max_length=MAX_NOTIFY_TARGETS)
     notify_events: list[Literal[NOTIFY_EVENTS]] | None = None  # type: ignore[valid-type]
     spoolman_url: str | None = Field(default=None, max_length=300)
+    quiet_start: str | None = Field(default=None, max_length=5)
+    quiet_end: str | None = Field(default=None, max_length=5)
 
     @field_validator("spoolman_url")
     @classmethod
     def _check_spoolman(cls, value: str | None) -> str | None:
         return None if value is None else _http_url(value)
+
+    @field_validator("quiet_start", "quiet_end")
+    @classmethod
+    def _check_clock(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_clock(value)
 
 
 class NotifyTestIn(BaseModel):

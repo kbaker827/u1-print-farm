@@ -125,6 +125,13 @@ When a farm job ends (or a start fails after the upload), the farm deletes
 its `u1farm_…` file from the printer, so the U1's storage
 does not fill up. Files the farm did not upload are never touched.
 
+## Quiet hours
+
+`quiet_start` and `quiet_end` ("HH:MM" on the farm server's clock, which in
+Docker is UTC unless `TZ` is set; may run past midnight) stop the poll loop's automatic dispatch. "Dispatch now" ignores
+them: a person is there to watch the start. The bed-clear interlock applies
+either way.
+
 ## Events and integrations
 
 Every farm event (job done, failed or cancelled, dispatch error, printer
@@ -160,6 +167,8 @@ accepted.
 `/webcam/snapshot.jpg` is used when the printer has it (Extended Firmware).
 On stock firmware the farm sends `camera.start_monitor` over Moonraker's
 WebSocket and serves `/server/files/camera/monitor.jpg`.
+The camera service rewrites that file in place, so a read can catch half a
+frame; a frame without the JPEG end marker is read again, up to three times.
 
 ## Not in scope (yet)
 

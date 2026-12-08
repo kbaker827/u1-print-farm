@@ -24,6 +24,11 @@ SNAPSHOT_PATH = "/webcam/snapshot.jpg"
 MONITOR_PATH = "/server/files/camera/monitor.jpg"
 MONITOR_WAIT_SECONDS = 6.0
 MONITOR_FRESH_SECONDS = 10.0
+# The camera service rewrites monitor.jpg in place, so a read can catch half a frame
+FRAME_ATTEMPTS = 3
+FRAME_RETRY_DELAY = 0.2
+JPEG_START = bytes((0xFF, 0xD8))
+JPEG_END = bytes((0xFF, 0xD9))
 # How many of the printer's newest history entries are searched for a farm job
 HISTORY_LOOKUP = 50
 
@@ -42,6 +47,15 @@ class PrinterError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.ambiguous = ambiguous
+
+
+def is_whole_jpeg(data: bytes) -> bool:
+    """True when the bytes hold a JPEG with both its start and end markers.
+
+    The end marker may be followed by padding or an older frame's tail, so it
+    is looked for anywhere after the start.
+    """
+    return data.startswith(JPEG_START) and data.rfind(JPEG_END) >= len(JPEG_START)
 
 
 class MoonrakerClient:
@@ -214,7 +228,26 @@ class MoonrakerClient:
                     break
             else:
                 raise PrinterError(f"{self.host}: the camera sent no new frame")
-        return (await self._request("GET", MONITOR_PATH)).content
+        return await self._read_monitor()
+
+    async def _read_monitor(self) -> bytes:
+        """Read monitor.jpg, again when the read caught a frame being written."""
+        problem = "no reply"
+        for attempt in range(FRAME_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(FRAME_RETRY_DELAY)
+            try:
+                data = (await self._request("GET", MONITOR_PATH)).content
+            except PrinterError as err:
+                if not err.ambiguous:  # refused or unreachable: retrying will not help
+                    raise
+                problem = str(err)
+                continue
+            if is_whole_jpeg(data):
+                return data
+            problem = f"{len(data)} bytes without a JPEG end"
+        raise PrinterError(f"{self.host}: camera frame incomplete after "
+                           f"{FRAME_ATTEMPTS} tries ({problem})")
 
     async def _start_camera_monitor(self) -> None:
         import websockets  # imported here so tests without a printer never need it

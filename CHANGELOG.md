@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Stock-firmware camera could show a broken picture**: the U1 rewrites
+  `monitor.jpg` in place, so a read could catch half a frame. A frame
+  without its JPEG end is now read again (up to three tries).
+- **A farm that could not be reached filled the screen with errors**: every
+  poll showed "Failed to fetch". The dashboard now says "Lost contact with
+  the farm" once, and "Back in touch" when it answers again.
+- ntfy notifications for **job started** and **service due** had no icon.
+
+### New
+
+- **Quiet hours**: no job starts on its own between two times you set (for
+  example 22:00 to 07:00). The queue shows when they end. **Dispatch now**
+  still starts jobs.
+  They follow the farm server's clock, which Settings shows. **Docker:** set
+  `TZ` (for example `TZ=America/New_York`) or the container runs on UTC; the
+  image now includes time zone data.
+- **Browser alerts**: an optional system notification for the events you
+  picked, while the dashboard is in a background tab.
+- A dashboard in a background tab only fetches the farm state, every 15
+  seconds, and no camera pictures or statistics. It catches up at once when
+  you come back to it.
+
 ## 0.4.0
 
 Fixes from a third bug check, and service reminders and whole-queue controls.

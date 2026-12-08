@@ -9,6 +9,8 @@ services:
     environment:
       # Required: the dashboard asks for it once per browser, and slicers use it as the API key
       U1FARM_TOKEN: ${U1FARM_TOKEN:?set U1FARM_TOKEN in .env}
+      # Your time zone, for quiet hours and the times in the dashboard (UTC if unset)
+      TZ: ${TZ:-UTC}
     volumes:
       - u1farm-data:/data
 volumes:

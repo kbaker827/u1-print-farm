@@ -100,6 +100,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "notifications": [],
     "notify_events": list(DEFAULT_NOTIFY_EVENTS),
     "spoolman_url": "",
+    # No automatic starts between these times ("HH:MM"; empty = off)
+    "quiet_start": "",
+    "quiet_end": "",
 }
 PRINTER_FIELDS = ("name", "host", "port", "api_key", "enabled", "tags", "spools", "maintenance_hours")
 JSON_PRINTER_FIELDS = ("tags", "spools")
