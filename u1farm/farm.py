@@ -9,7 +9,7 @@ import re
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,16 @@ UNSEEN_GAP_SECONDS = 60.0
 LAST_SEEN_WRITE_SECONDS = 30.0
 MAX_EVENTS = 200
 END_STATE_TO_JOB = {"complete": "done", "cancelled": "cancelled", "error": "failed"}
+# Moonraker's job history statuses; "in_progress" is left out: not settled yet
+HISTORY_TO_JOB = {
+    "completed": "done",
+    "cancelled": "cancelled",
+    "error": "failed",
+    "klippy_shutdown": "failed",
+    "klippy_disconnect": "failed",
+    "server_exit": "failed",
+    "interrupted": "failed",
+}
 
 ClientFactory = Callable[[dict[str, Any]], MoonrakerClient]
 Listener = Callable[[dict[str, Any]], None]
@@ -47,6 +57,35 @@ def remote_file_name(job_id: int, attempt: int, name: str, created: float = 0.0)
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem).strip("._") or "job"
     stamp = f"{int(created * 10) & 0xFFFF:04x}"
     return f"u1farm_{job_id}-{attempt}-{stamp}_{stem[:60]}.gcode"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """How a farm job ended, as the printer's own job history records it."""
+
+    result: str
+    fraction: float
+    error: str | None
+    ended_at: float | None = None
+
+
+def outcome_from_history(entry: dict[str, Any] | None) -> Outcome | None:
+    """Read a Moonraker history entry; None when it does not say how the job ended."""
+    if not entry:
+        return None
+    result = HISTORY_TO_JOB.get(entry.get("status"))  # type: ignore[arg-type]
+    if result is None:
+        return None
+    fraction = 1.0
+    if result != "done":
+        used = entry.get("filament_used")
+        total = (entry.get("metadata") or {}).get("filament_total")
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (used, total))
+        fraction = max(0.0, min(1.0, used / total)) if ok and total > 0 else 0.0
+    error = None if result != "failed" else f"the printer recorded the print as {entry['status']}"
+    end = entry.get("end_time")
+    ended_at = float(end) if isinstance(end, (int, float)) and not isinstance(end, bool) else None
+    return Outcome(result, fraction, error, ended_at)
 
 
 def filament_used(job: dict[str, Any], fraction: float) -> dict[int, float]:
@@ -208,7 +247,9 @@ class Farm:
         if not new.online:
             self._checked_gap.discard(pid)
             return
-        self._track_print(self.db.get_printer(pid) or printer, new)
+        current = self.db.get_printer(pid) or printer
+        recorded = await self._recorded_outcome(current, new)
+        self._track_print(current, new, recorded)
         self._touch_last_seen(printer)
 
     def _note_state(self, printer: dict[str, Any], new: PrinterStatus) -> None:
@@ -250,7 +291,31 @@ class Farm:
             self.db.set_bed_clear(pid, False)
             self.log("print_end", f"{printer['name']}: printed while the farm was not watching", pid)
 
-    def _track_print(self, printer: dict[str, Any], new: PrinterStatus) -> None:
+    async def _recorded_outcome(self, printer: dict[str, Any], new: PrinterStatus) -> Outcome | None:
+        """Look up a farm job's end in the printer's history when its status no longer shows it.
+
+        A print can end while the farm is not looking, and a printer restarted
+        afterwards reports nothing about it. Only asked once the job would
+        otherwise be judged (its print ended, or the start timeout passed).
+        """
+        job = self.db.active_job_for(printer["id"])
+        if (job is None or job["status"] != "printing" or not job["remote_name"]
+                or new.print_state in ACTIVE_STATES or new.filename == job["remote_name"]
+                or new.klippy_state not in (None, "ready")):
+            return None
+        ended = bool(printer["was_printing"])
+        timed_out = time.time() - (job["started_at"] or 0) > START_TIMEOUT_SECONDS
+        if not (ended or timed_out):
+            return None
+        try:
+            entry = await self.client(printer).history_entry(job["remote_name"])
+        except PrinterError as err:
+            _LOGGER.warning("%s: could not read the job history: %s", printer["name"], err)
+            return None
+        return outcome_from_history(entry)
+
+    def _track_print(self, printer: dict[str, Any], new: PrinterStatus,
+                     recorded: Outcome | None = None) -> None:
         pid = printer["id"]
         # was_printing is stored, so a print that ends while the printer is
         # unreachable or the farm is stopped is still noticed afterwards.
@@ -265,20 +330,33 @@ class Farm:
         job = self.db.active_job_for(pid)
         if job is None or job["status"] != "printing" or active:
             return
+        if recorded is not None:
+            self._finish(printer, job, new, recorded.result, recorded)
+            return
         result = self._job_result(job, new, ended)
         if result is not None:
             self._finish(printer, job, new, result)
 
     def _finish(self, printer: dict[str, Any], job: dict[str, Any], new: PrinterStatus,
-                result: str) -> None:
+                result: str, recorded: Outcome | None = None) -> None:
         pid = printer["id"]
         ours = new.filename == job["remote_name"]
-        error = None
-        if result == "failed":
-            error = new.message or (None if ours else "the printer did not start the job")
-        fraction = 1.0 if result == "done" else (new.progress if ours else 0.0)
+        error, ended_at, started = None, None, True
+        if recorded is not None:
+            error, fraction = recorded.error, recorded.fraction
+            # The printer's own end time, unless its clock puts it before the
+            # send or in the future
+            if recorded.ended_at and (job["started_at"] or 0) <= recorded.ended_at <= time.time():
+                ended_at = recorded.ended_at
+        else:
+            if result == "failed":
+                error = new.message or (None if ours else "the printer did not start the job")
+            fraction = 1.0 if result == "done" else (new.progress if ours else 0.0)
+            # Never seen printing: the time since it was sent is not printing time
+            started = ours or bool(printer["was_printing"])
         used = filament_used(job, fraction)
-        self.db.finish_job(job["id"], result, error, round(sum(used.values()), 2) if used else None)
+        self.db.finish_job(job["id"], result, error, round(sum(used.values()), 2) if used else None,
+                           ended_at, started)
         self.db.set_bed_clear(pid, False)
         self.log("job_" + result, f"{job['file_name']} on {printer['name']}: {result}", pid,
                  job=job, printer=printer, tool_grams=used)
@@ -319,7 +397,7 @@ class Farm:
         """Claim a job for each ready printer and send it in the background."""
         async with self._dispatch_lock:
             settings = self.db.settings()
-            queue = self.db.queued_jobs()
+            queue = [j for j in self.db.queued_jobs() if not j["held"]]
             for printer in self.db.list_printers():
                 if not queue or not self._can_take_job(printer):
                     continue

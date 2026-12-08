@@ -92,6 +92,20 @@ printer is unreachable or the farm is stopped still clears the bed-clear
 flag. A farm job is only finished on a state that belongs to its own file;
 if the file never shows up on the printer within 10 minutes, the job fails.
 
+A print can also end while the farm is not looking, and a printer
+restarted afterwards reports nothing about it. So when a farm job's file is
+no longer on the printer's status, and the print has ended or the 10
+minutes have passed, the farm looks the file up in Moonraker's job history
+(`/server/history/list`, the newest 50 entries). A `completed`, `cancelled`
+or error entry settles the job, with the printer's end time and, for a job
+that did not finish, the share of filament it used. Without an entry the
+rules above apply. A job that never started gets no start time, so it adds
+no printing time to the statistics.
+
+A held job stays in the queue but dispatch skips it. Deleting a file only
+marks it deleted, so the history and statistics of its jobs remain; it
+cannot be printed again until it is uploaded again.
+
 If a printer comes back after being unseen for over a minute, the farm
 compares Moonraker's last job start time with when it last saw the printer.
 A job that started in the gap clears the bed-clear flag, so a print the

@@ -32,6 +32,9 @@ open the dashboard from any browser on your network.
   four toolheads.
 - **Job queue**: drag-and-drop ordering, N copies at once, high/normal/low
   priority, and send a job to one printer, to a group of printers, or to any.
+  **Hold** a job to keep it in the queue without printing it yet. The queue
+  shows its total printing time, and each printer card the time its print
+  should finish.
 - **Send from the slicer**: the farm speaks the OctoPrint upload API, so
   "Upload and print" in Snapmaker Orca puts the file in the queue.
 - **Auto-dispatch**: when a printer is idle and its bed is marked clear, the
@@ -46,13 +49,16 @@ open the dashboard from any browser on your network.
 - **Groups**: tag printers (for example by bay or material) and filter the
   dashboard by group.
 - **Find printers**: scans the local network for U1s.
-- **Controls**: pause, resume, cancel and emergency stop.
+- **Controls**: pause, resume, cancel, emergency stop, and **Restart
+  Klipper** after an emergency stop or an error.
 - **Camera**: snapshots from the printer's camera. Works with stock firmware
   (`monitor.jpg`) and with Extended Firmware (`/webcam/`).
 - **Tidy printers**: files the farm uploads are deleted from the printer
   when their job ends.
 - **Library and history**: thumbnails from the G-code, estimated times, and
   a history of finished, failed and cancelled prints with "print again".
+  Deleting a file keeps its history and statistics. **Export CSV** downloads
+  the history for a spreadsheet.
 - **Statistics**: jobs, success rate, printing time, utilisation and
   filament, per day and per printer.
 - **Notifications**: ntfy, Discord or any webhook when a job ends, fails or

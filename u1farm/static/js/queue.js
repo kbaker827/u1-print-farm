@@ -1,7 +1,7 @@
 // Queue, library, activity and history.
 
-import { act, api } from "./api.js";
-import { $, bytes, clock, dateTime, duration, el, toolChips } from "./dom.js";
+import { act, api, authHeaders } from "./api.js";
+import { $, bytes, clock, dateTime, duration, el, toast, toolChips } from "./dom.js";
 import { thumbImg } from "./images.js";
 import { allGroups, ui } from "./state.js";
 
@@ -65,6 +65,9 @@ function jobControls(job, i, queue) {
       i > 0 ? icon("up", "↑", "Move up", () => moveJob(job.id, queue[i - 1].id)) : null,
       i < queue.length - 1 ? icon("down", "↓", "Move down",
         () => moveJob(job.id, queue[i + 2]?.id ?? null, queue[i + 1].priority)) : null,
+      job.held
+        ? icon("hold", "▶", "Release (let it print)", () => patchJob(job, { held: false }))
+        : icon("hold", "⏸", "Hold (keep it queued, do not print yet)", () => patchJob(job, { held: true })),
       icon("remove", "✕", "Remove from queue", () => act(() => api(`/api/jobs/${job.id}`, { method: "DELETE" }))),
     ],
   };
@@ -80,16 +83,21 @@ export function renderQueue() {
   const focusKey = $("queue").contains(document.activeElement)
     ? `${document.activeElement.closest("li")?.dataset.id}:${document.activeElement.dataset.key}` : null;
   $("queue-count").textContent = queue.length;
+  const waiting = queue.filter((j) => !j.held);
+  const total = waiting.reduce((sum, j) => sum + (j.meta.estimated_seconds || 0), 0);
+  $("queue-time").textContent = total ? `${duration(total)} of printing` : "";
+  $("queue-time").title = waiting.length < queue.length ? "Held jobs are not counted" : "";
   $("queue-empty").hidden = queue.length > 0;
   $("queue").replaceChildren(...queue.map((job, i) => {
     const { selects, buttons } = jobControls(job, i, queue);
-    const li = el("li", { draggable: "true", "data-id": job.id },
+    const li = el("li", { draggable: "true", "data-id": job.id, class: job.held ? "is-held" : null },
       job.has_thumbnail ? thumbImg(job.file_id, "mini-thumb") : el("div", { class: "mini-thumb" }),
       el("div", { class: "item-main" },
         el("div", { class: "item-name", title: job.file_name }, job.file_name),
         el("div", { class: "item-meta" },
           el("span", {}, duration(job.meta.estimated_seconds)),
           toolChips(job.meta.tools),
+          job.held ? el("span", { class: "held" }, "on hold") : null,
           job.fits.length ? null : el("span", { class: "warn" }, "no online printer fits this job"),
           job.last_error ? el("span", { class: "warn", title: job.last_error }, "last try failed") : null),
         el("div", { class: "item-meta" }, selects)),
@@ -166,7 +174,22 @@ export function renderHistory(rows) {
     el("td", { class: "num" }, dateTime(j.started_at)),
     el("td", { class: "num" }, j.started_at && j.finished_at ? duration(j.finished_at - j.started_at) : "–"),
     el("td", { class: "num" }, j.filament_grams ? `${j.filament_grams} g` : "–"),
-    el("td", {}, el("button", { class: "btn small ghost", type: "button", "aria-label": `Print ${j.file_name} again`,
-      onclick: () => act(() => api(`/api/jobs/${j.id}/requeue`, { method: "POST" }), "Back in the queue", { slow: true }) }, "Print again")))));
+    el("td", {}, j.file_deleted
+      ? el("span", { class: "muted small", title: "Upload the file again to print it" }, "file deleted")
+      : el("button", { class: "btn small ghost", type: "button", "aria-label": `Print ${j.file_name} again`,
+        onclick: () => act(() => api(`/api/jobs/${j.id}/requeue`, { method: "POST" }), "Back in the queue", { slow: true }) }, "Print again")))));
   if (!rows.length) $("history").append(el("tr", {}, el("td", { colspan: 7, class: "muted" }, "Finished prints show up here.")));
+}
+
+/** Download the history as CSV. Fetched with the token in a header, never in a URL. */
+export async function exportHistory() {
+  const resp = await fetch("/api/history.csv", { headers: authHeaders(), cache: "no-store" });
+  if (!resp.ok) { toast(`Export failed: HTTP ${resp.status}`, true); return; }
+  const name = /filename="([^"]+)"/.exec(resp.headers.get("content-disposition") || "")?.[1] || "u1farm-history.csv";
+  const url = URL.createObjectURL(await resp.blob());
+  const link = el("a", { href: url, download: name });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }

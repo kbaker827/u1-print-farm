@@ -1,7 +1,7 @@
 // Printer cards, the summary tally and the filters.
 
 import { act, api } from "./api.js";
-import { $, duration, el, swatch, temp } from "./dom.js";
+import { $, clock, duration, el, swatch, temp } from "./dom.js";
 import { disposeCard, loadCamera, thumbImg } from "./images.js";
 import { STATE_LABELS, allGroups, printerById, ui } from "./state.js";
 
@@ -49,7 +49,9 @@ function cardJob(p, job) {
   const pct = Math.round(s.progress * 100);
   const name = job ? job.file_name : (s.filename || "Print");
   const layers = s.total_layers ? `L ${s.current_layer ?? "?"}/${s.total_layers}` : "";
-  const time = s.eta_seconds !== null ? `${duration(s.eta_seconds)} left` : `${duration(s.print_seconds)} in`;
+  const time = s.eta_seconds !== null
+    ? `${duration(s.eta_seconds)} left · done ~${clock(Date.now() / 1000 + s.eta_seconds)}`
+    : `${duration(s.print_seconds)} in`;
   return el("div", { class: "job-line" },
     el("div", { class: "job-name", title: name }, name),
     el("div", { class: "progress", role: "progressbar", "aria-label": `${name} progress`,
@@ -88,6 +90,10 @@ function cardActions(p) {
   if ([...ACTIVE, "error"].includes(p.farm_state)) {
     actions.append(button("estop", "E-stop", "danger", call("estop", "Emergency stop sent"),
       `Emergency stop ${p.name}? Klipper will shut down and need a restart.`));
+  }
+  if (p.farm_state === "error") {
+    actions.append(button("restart", "Restart Klipper", "", call("restart", "Restarting Klipper"),
+      `Restart Klipper on ${p.name}? Check the printer first: a print that was running is not resumed.`));
   }
   return actions;
 }

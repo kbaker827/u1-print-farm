@@ -64,6 +64,14 @@ def _tags(value: list[str] | None) -> list[str] | None:
     return tags
 
 
+def _group(value: str | None) -> str | None:
+    """A job's target group: blank means none; otherwise named like a printer's group."""
+    if value is None or not value.strip():
+        return None
+    tags = _tags([value])
+    return tags[0] if tags else None
+
+
 def _http_url(value: str) -> str:
     value = value.strip()
     if value and not re.fullmatch(r"https?://[^\s/?#]+[^\s]*", value):
@@ -155,6 +163,11 @@ class JobIn(BaseModel):
     target_tag: str | None = Field(default=None, max_length=24)
     priority: int = Field(default=0, ge=-1, le=1)
 
+    @field_validator("target_tag")
+    @classmethod
+    def _check_tag(cls, value: str | None) -> str | None:
+        return _group(value)
+
 
 class JobPatch(BaseModel):
     target_printer_id: int | None = None
@@ -163,6 +176,13 @@ class JobPatch(BaseModel):
     before_job_id: int | None = None
     move: bool = False
     priority: int | None = Field(default=None, ge=-1, le=1)
+    # A held job stays queued but is not sent to a printer
+    held: bool | None = None
+
+    @field_validator("target_tag")
+    @classmethod
+    def _check_tag(cls, value: str | None) -> str | None:
+        return _group(value)
 
 
 class NotifyTarget(BaseModel):

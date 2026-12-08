@@ -23,6 +23,9 @@ DEFAULT_SLOTS = (
     ("PLA", "F3EFE6FF"),
 )
 
+# Filament a simulated job uses, in mm (Moonraker reports history in mm)
+SIM_FILAMENT_MM = 1000.0
+
 # Extra printers get these loadouts in turn, so a simulated farm looks mixed
 EXTRA_SLOTS = (
     (("PLA", "1B1A17FF"), ("PLA", "F3EFE6FF"), ("PLA", "13855BFF"), ("TPU", "8B5CF6FF")),
@@ -51,7 +54,20 @@ class SimPrinter:  # mutable on purpose: it is a stand-in for a live machine
             self.elapsed += (now - self.last_tick) * self.speed
             if self.elapsed >= self.duration:
                 self.elapsed, self.state = self.duration, "complete"
+                self.finish_history("completed")
         self.last_tick = now
+
+    def finish_history(self, status: str, filament_fraction: float = 1.0) -> None:
+        """Close the newest history entry the way Moonraker does when a print ends."""
+        if not self.history or self.history[0]["status"] != "in_progress":
+            return
+        self.history[0] = {
+            **self.history[0],
+            "status": status,
+            "end_time": time.time(),
+            "print_duration": self.elapsed,
+            "filament_used": SIM_FILAMENT_MM * filament_fraction,
+        }
 
     def status(self) -> dict:
         self.advance()
@@ -129,7 +145,11 @@ def create_simulator(printer: SimPrinter | None = None) -> FastAPI:
         sim.advance()
         sim.state, sim.filename, sim.elapsed = "printing", filename, 0.0
         sim.duration = float(sim.files[filename])
-        sim.history.insert(0, {"filename": filename, "start_time": time.time()})
+        sim.history.insert(0, {
+            "filename": filename, "status": "in_progress", "start_time": time.time(),
+            "end_time": None, "print_duration": 0.0, "filament_used": 0.0,
+            "metadata": {"filament_total": SIM_FILAMENT_MM},
+        })
         return {"result": "ok"}
 
     @app.post("/printer/print/pause")
@@ -151,11 +171,21 @@ def create_simulator(printer: SimPrinter | None = None) -> FastAPI:
         sim.advance()
         if sim.state in ("printing", "paused"):
             sim.state = "cancelled"
+            sim.finish_history("cancelled", sim.elapsed / sim.duration if sim.duration else 0.0)
         return {"result": "ok"}
 
     @app.post("/printer/emergency_stop")
     def estop() -> dict:
+        sim.advance()
+        if sim.state in ("printing", "paused"):
+            sim.finish_history("klippy_shutdown", sim.elapsed / sim.duration if sim.duration else 0.0)
         sim.klippy, sim.state = "shutdown", "error"
+        return {"result": "ok"}
+
+    @app.post("/printer/firmware_restart")
+    def firmware_restart() -> dict:
+        sim.klippy, sim.state, sim.filename = "ready", "standby", ""
+        sim.elapsed = sim.duration = 0.0
         return {"result": "ok"}
 
     return app
