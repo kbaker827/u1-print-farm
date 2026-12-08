@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "u1farm"
-version = "0.2.1"
+version = "0.3.0"
 description = "Print farm manager for Snapmaker U1 printers: live dashboard, job queue and automatic dispatch"
 readme = "README.md"
 license = { text = "MIT" }

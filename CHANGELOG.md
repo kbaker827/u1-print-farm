@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Fixes from a second bug check, and four new features.
+
+### Downloads
+
+| System | File | How to run |
+|---|---|---|
+| Windows 10/11 (64-bit) | `u1farm-0.3.0-windows-x64.zip` | Unzip and double-click `u1farm.exe`. |
+| macOS (Apple silicon) | `u1farm-0.3.0-macos-arm64.dmg` | Drag **U1 Farm** to Applications, then open it. |
+| macOS, command line | `u1farm-0.3.0-macos-arm64.tar.gz` | Run `xattr -d com.apple.quarantine u1farm` once, then `./u1farm`. |
+| Linux (x64) | `u1farm-0.3.0-linux-x64.tar.gz` | `./u1farm --open` |
+| Linux (arm64, Raspberry Pi 4/5 64-bit) | `u1farm-0.3.0-linux-arm64.tar.gz` | `./u1farm --host 0.0.0.0 --token <secret>` |
+| Docker (amd64 + arm64) | `ghcr.io/kbaker827/u1-print-farm:0.3.0` | See `docker-compose.yml` |
+| Python 3.11+ (any OS) | `u1farm-0.3.0-py3-none-any.whl` | `pip install u1farm-0.3.0-py3-none-any.whl` |
+
+Check downloads against `SHA256SUMS.txt`. Upgrading from 0.2.x needs no
+steps: the data folder is upgraded on first start.
 
 ### Fixed
 
