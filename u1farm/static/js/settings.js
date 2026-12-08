@@ -1,5 +1,6 @@
 // Settings (dispatch, notifications, Spoolman, slicer upload) and the access token.
 
+import { alertsOn, alertsSupported, setAlerts } from "./alerts.js";
 import { AuthError, act, api, clearToken, setToken, token } from "./api.js";
 import { $, busy, el } from "./dom.js";
 import { ui } from "./state.js";
@@ -45,6 +46,14 @@ export function openSettings() {
   form.match_materials.checked = s.match_materials;
   form.match_colors.checked = s.match_colors;
   form.spoolman_url.value = s.spoolman_url || "";
+  form.quiet_start.value = s.quiet_start || "";
+  form.quiet_end.value = s.quiet_end || "";
+  $("farm-clock").textContent = ui.state.quiet?.clock
+    ? `The farm's clock says ${ui.state.quiet.clock}; quiet hours follow it.` : "";
+  form.browser_alerts.checked = alertsOn();
+  form.browser_alerts.disabled = !alertsSupported();
+  $("browser-alerts-note").textContent = alertsSupported()
+    ? "" : "Browsers only allow alerts on https or when the dashboard is opened on the farm computer itself.";
   $("notify-targets").replaceChildren(...s.notifications.map(targetRow));
   $("notify-events").replaceChildren(...Object.entries(EVENT_LABELS).map(([key, label]) =>
     el("label", { class: "check" },
@@ -94,13 +103,26 @@ export async function saveSettings(e) {
     notifications: readTargets(),
     notify_events: [...form.querySelectorAll("input[name=notify_event]:checked")].map((i) => i.value),
     spoolman_url: form.spoolman_url.value.trim(),
+    quiet_start: form.quiet_start.value,
+    quiet_end: form.quiet_end.value,
   };
+  if (Boolean(body.quiet_start) !== Boolean(body.quiet_end)) {
+    $("settings-error").textContent = "Enter both quiet hours times, or neither.";
+    return;
+  }
   await busy(e.submitter, async () => {
     try {
       await api("/api/settings", { method: "PATCH", body });
     } catch (err) {
       $("settings-error").textContent = err.message;
       $("settings-error").scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // Only once the farm settings are saved, so a failed save changes nothing
+    const alertProblem = await setAlerts(form.browser_alerts.checked);
+    if (alertProblem) {
+      $("settings-error").textContent = `Settings saved, but: ${alertProblem}`;
+      form.browser_alerts.checked = false;
       return;
     }
     $("settings-dialog").close();

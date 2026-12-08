@@ -5,6 +5,8 @@ import { toast } from "./dom.js";
 const TOKEN_KEY = "u1farm.token";
 
 export class AuthError extends Error {}
+/** The farm could not be reached at all (as opposed to answering with an error). */
+export class NetworkError extends Error {}
 
 export function token() { return localStorage.getItem(TOKEN_KEY) || ""; }
 export function setToken(value) { localStorage.setItem(TOKEN_KEY, value); }
@@ -37,7 +39,12 @@ export async function api(path, { method = "GET", body, form } = {}) {
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
-  const resp = await fetch(path, { method, headers, body: payload });
+  let resp;
+  try {
+    resp = await fetch(path, { method, headers, body: payload });
+  } catch (err) {
+    throw new NetworkError(`Cannot reach the farm: ${err.message}`);
+  }
   if (resp.status === 401) {
     onAuthNeeded();
     throw new AuthError("Access token required");

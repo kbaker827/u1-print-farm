@@ -60,6 +60,7 @@
             <button class="btn small ghost" type="button" id="dispatch-now" title="Check for ready printers now">Dispatch now</button>
           </div>
         </div>
+        <p class="callout quiet" id="quiet-note" role="status" hidden></p>
         <label class="dropzone" id="dropzone">
           <input type="file" id="file-input" accept=".gcode,.gco,.g" multiple>
           <strong>Drop sliced G-code here</strong>
@@ -199,6 +200,10 @@
         <label class="check"><input type="checkbox" name="auto_dispatch"> Auto-dispatch queued jobs to ready printers</label>
         <label class="check"><input type="checkbox" name="match_materials"> Only send a job to a printer whose loaded filament types match each toolhead the job uses</label>
         <label class="check"><input type="checkbox" name="match_colors"> Colours must match too (close shades count as the same)</label>
+        <div class="quiet-row">Quiet hours: no automatic starts from
+          <input type="time" name="quiet_start" aria-label="Quiet hours start"> to
+          <input type="time" name="quiet_end" aria-label="Quiet hours end"></div>
+        <p class="muted small">Leave them empty to start jobs at any time. "Dispatch now" still works in quiet hours. <span id="farm-clock"></span></p>
         <p class="muted small">A printer only takes a job after someone marks its bed clear. That is the farm's safety interlock and cannot be turned off.</p>
       </fieldset>
       <fieldset>
@@ -210,6 +215,8 @@
         </div>
         <p class="muted small">A webhook gets JSON, so a Home Assistant webhook trigger works too.</p>
         <div id="notify-events" class="checks"></div>
+        <label class="check"><input type="checkbox" name="browser_alerts"> Also show these as alerts in this browser while the dashboard is in the background</label>
+        <p class="muted small" id="browser-alerts-note"></p>
       </fieldset>
       <fieldset>
         <legend>Spoolman</legend>

@@ -28,6 +28,8 @@ NTFY_TAGS = {
     "printer_offline": "electric_plug",
     "print_end": "broom",
     "spoolman_error": "warning",
+    "dispatched": "arrow_forward",
+    "maintenance_due": "wrench",
     "test": "bell",
 }
 

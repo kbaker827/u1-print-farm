@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from . import schedule
 from .db import Database
 from .matching import job_fits
 from .moonraker import MoonrakerClient, PrinterError
@@ -222,7 +223,10 @@ class Farm:
         for printer, result in zip(printers, results, strict=True):
             if isinstance(result, BaseException):
                 _LOGGER.error("polling %s failed", printer["name"], exc_info=result)
-        if self.db.settings()["auto_dispatch"]:
+        settings = self.db.settings()
+        if settings["auto_dispatch"] and not schedule.is_quiet(
+            settings["quiet_start"], settings["quiet_end"]
+        ):
             await self.dispatch()
 
     def _release_stuck_claims(self) -> None:

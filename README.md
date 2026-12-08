@@ -56,7 +56,9 @@ See the [changelog](CHANGELOG.md) for every fix, and for earlier releases.
 - **Send from the slicer**: the farm speaks the OctoPrint upload API, so
   "Upload and print" in Snapmaker Orca puts the file in the queue.
 - **Auto-dispatch**: when a printer is idle and its bed is marked clear, the
-  next job that fits is uploaded and started.
+  next job that fits is uploaded and started. **Quiet hours** (for example
+  22:00 to 07:00) stop automatic starts overnight; **Dispatch now** still
+  works.
 - **Filament matching**: a job only goes to a printer whose loaded filament
   type matches each toolhead the job uses, and optionally whose colours are
   close too. Reads the slicer's settings from the G-code (Snapmaker Orca,
@@ -123,13 +125,15 @@ version with `--host` and `--token`.
 
 ```bash
 docker run -d --name u1farm --restart unless-stopped -p 8420:8420 \
-  -v u1farm-data:/data -e U1FARM_TOKEN=change-me \
+  -v u1farm-data:/data -e U1FARM_TOKEN=change-me -e TZ=America/New_York \
   ghcr.io/kbaker827/u1-print-farm:latest
 ```
 
 Or use [docker-compose.yml](docker-compose.yml): put
-`U1FARM_TOKEN=a-long-random-secret` in a `.env` file next to it and run
-`docker compose up -d`. Printer discovery cannot see your LAN from inside
+`U1FARM_TOKEN=a-long-random-secret` (and your time zone, such as
+`TZ=America/New_York`) in a `.env` file next to it and run
+`docker compose up -d`. Without `TZ` the container runs on UTC, so quiet
+hours would be off by your UTC offset. Printer discovery cannot see your LAN from inside
 Docker's default network, so enter the printers' network (such as
 `192.168.1.0/24`) in **Find printers**.
 
@@ -181,6 +185,11 @@ In **Settings → Notifications**, add one or more addresses:
   (`http://homeassistant:8123/api/webhook/<id>`) works.
 
 Pick which events to send and click **Send a test**.
+
+**Browser alerts**: tick "Also show these as alerts in this browser" to get a
+system notification for those events while the dashboard is in a background
+tab. Browsers only allow this on https or when the dashboard is opened on the
+farm computer itself (`localhost`).
 
 For Home Assistant sensors, a REST sensor can read `/api/summary` (printer
 counts by state, queue length). For Prometheus, scrape `/metrics`. Both need

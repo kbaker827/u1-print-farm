@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, api_extras
+from . import __version__, api_extras, schedule
 from .db import Database, DuplicatePrinterError
 from .discovery import Prober, probe
 from .farm import ClientFactory, Farm, default_client_factory
@@ -264,11 +264,13 @@ def create_app(
     @app.get("/api/state")
     def state() -> dict[str, Any]:
         printers = db.list_printers()
+        settings = db.settings()
         return {
             "printers": [public_printer(farm, p) for p in printers],
             "queue": _queue_with_fit(farm, printers),
             "active": db.active_jobs(),
-            "settings": db.settings(),
+            "settings": settings,
+            "quiet": schedule.quiet_state(settings),
             "events": list(farm.events)[:50],
         }
 
