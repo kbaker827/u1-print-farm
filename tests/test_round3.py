@@ -217,3 +217,13 @@ def test_state_reports_the_farm_clock(app_client, monkeypatch):
     _, client = app_client
     monkeypatch.setattr(schedule, "local_now", lambda: datetime(2026, 12, 8, 9, 5))
     assert client.get("/api/state").json()["quiet"]["clock"] == "09:05"
+
+
+def test_dockerfile_commands_are_well_formed():
+    """A literal backslash-n broke the 0.5.0 image build: apt-get looked for a package "n"."""
+    dockerfile = (Path(__file__).parent.parent / "Dockerfile").read_text(encoding="utf-8")
+    assert "\\n" not in dockerfile
+    lines = dockerfile.splitlines()
+    for line, following in zip(lines, [*lines[1:], ""], strict=True):
+        if line.rstrip().endswith("\\"):  # a continued command goes on, indented
+            assert following.startswith("    "), following
