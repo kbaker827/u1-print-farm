@@ -12,7 +12,7 @@ import {
   setPrinterDialogOpener,
 } from "./printers.js";
 import {
-  exportHistory, renderEvents, renderHistory, renderLibrary, renderQueue, setQueueDialogOpener, wireQueueDrop,
+  clearQueue, exportHistory, holdAll, renderEvents, renderHistory, renderLibrary, renderQueue, setQueueDialogOpener, wireQueueDrop,
 } from "./queue.js";
 import {
   addTarget, askForToken, forgetToken, openSettings, quitApp, saveSettings, submitToken, testNotifications,
@@ -154,6 +154,8 @@ function wireUp() {
   $("dispatch-now").addEventListener("click", () => act(() => api("/api/dispatch", { method: "POST" }), "Checking for ready printers"));
   $("clear-history").addEventListener("click", () =>
     confirm("Clear all finished jobs from the history?") && act(() => api("/api/history", { method: "DELETE" }), null, { slow: true }));
+  $("hold-all").addEventListener("click", (e) => busy(e.currentTarget, holdAll));
+  $("clear-queue").addEventListener("click", (e) => busy(e.currentTarget, clearQueue));
   $("export-history").addEventListener("click", (e) =>
     busy(e.currentTarget, () => exportHistory().catch((err) => toast(err.message, true))));
   $("stats-days").addEventListener("change", () => loadStats().catch((err) => toast(err.message, true)));

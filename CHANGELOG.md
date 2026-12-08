@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A printer disabled in the middle of a print lost its Pause, Cancel and
+  E-stop buttons**: its card only said "Disabled". A disabled printer now
+  shows its real state (and its controls) until the print is over, with a
+  "disabled" tag.
+- **Moving a job down could lower its priority**: with two high-priority
+  jobs and a normal one, "move down" on the first made it normal. It now
+  stays in its priority group.
+- **After an upgrade, browsers could run old cached dashboard scripts**
+  against the new page, so new controls were missing. Dashboard files are
+  now checked again on every load. *Upgrading from 0.3.0: force-reload the
+  dashboard once (Ctrl+F5, or Cmd+Shift+R on a Mac).*
+- The queue list was rebuilt every two seconds even when nothing changed,
+  which could swallow a click or interrupt dragging a job.
+- A print the farm had seen running, whose result was then lost (the
+  printer restarted and kept no history), was reported as "the printer did
+  not start the job" and counted no printing time. It now says the result
+  is unknown and keeps its printing time.
+- A saved printer API key could not be removed from the dashboard.
+
+### New
+
+- **Service reminders**: set a number of print hours per printer; its card
+  asks for a service when they are reached, and **Done** starts the count
+  again. A `maintenance_due` notification can be turned on.
+- **Activity log kept across restarts** (the newest 500 entries).
+- **Hold all / Release all** and **Clear** for the whole queue.
+- A **job started** notification (`dispatched`) can be turned on.
+
 ## 0.3.0
 
 Fixes from a second bug check, and four new features.

@@ -13,6 +13,8 @@ const EVENT_LABELS = {
   printer_offline: "A printer went offline",
   print_end: "Any print ended, including ones started outside the farm",
   spoolman_error: "Filament use could not be recorded in Spoolman",
+  dispatched: "A job was sent to a printer and started",
+  maintenance_due: "A printer is due for its service",
 };
 const TARGET_TYPES = [["webhook", "Webhook (JSON)"], ["ntfy", "ntfy"], ["discord", "Discord"]];
 

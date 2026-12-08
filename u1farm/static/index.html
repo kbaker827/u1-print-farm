@@ -54,7 +54,11 @@
       <section class="panel" aria-labelledby="queue-heading">
         <div class="section-head">
           <h2 id="queue-heading">Queue <span class="count" id="queue-count">0</span> <span class="queue-time" id="queue-time"></span></h2>
-          <button class="btn small ghost" type="button" id="dispatch-now" title="Check for ready printers now">Dispatch now</button>
+          <div class="head-actions">
+            <button class="btn small ghost" type="button" id="hold-all" title="Hold or release every queued job">Hold all</button>
+            <button class="btn small ghost" type="button" id="clear-queue" title="Remove every job that is not printing">Clear</button>
+            <button class="btn small ghost" type="button" id="dispatch-now" title="Check for ready printers now">Dispatch now</button>
+          </div>
         </div>
         <label class="dropzone" id="dropzone">
           <input type="file" id="file-input" accept=".gcode,.gco,.g" multiple>
@@ -132,7 +136,10 @@
         <label>Port <input name="port" type="number" min="1" max="65535" value="80"></label>
         <label>API key <input name="api_key" maxlength="200" placeholder="only if set on the printer" autocomplete="off"></label>
       </div>
+      <label class="check" id="clear-key-row" hidden><input type="checkbox" name="clear_api_key"> Remove the saved API key</label>
       <label>Groups <input name="tags" maxlength="200" placeholder="e.g. left bay, PETG (comma-separated)"></label>
+      <label id="maintenance-row" hidden>Service reminder after this many print hours <span class="muted small" id="maintenance-now"></span>
+        <input name="maintenance_hours" type="number" min="0" max="100000" step="1" placeholder="0 = no reminder"></label>
       <fieldset class="spools" id="spool-row" hidden>
         <legend>Spoolman spool on each toolhead</legend>
         <div class="spool-fields" id="spool-fields"></div>

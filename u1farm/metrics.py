@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from . import __version__
-from .status import farm_state
+from .status import shown_state
 
 if TYPE_CHECKING:
     from .farm import Farm
@@ -85,7 +85,7 @@ def prometheus(farm: Farm) -> str:
     for p in printers:
         status = farm.status(p["id"])
         name = {"printer": p["name"], "printer_id": p["id"]}
-        state = farm_state(status, bool(p["bed_clear"])) if p["enabled"] else "disabled"
+        state = shown_state(status, bool(p["bed_clear"]), bool(p["enabled"]))
         up.append((name, int(status.online)))
         states.extend(({**name, "state": s}, int(s == state)) for s in FARM_STATES)
         progress.append((name, round(status.progress, 4)))
@@ -113,7 +113,7 @@ def summary(farm: Farm) -> dict[str, Any]:
     """A small state summary for Home Assistant REST sensors and similar."""
     counts: dict[str, int] = dict.fromkeys(FARM_STATES, 0)
     for p in farm.db.list_printers():
-        state = farm_state(farm.status(p["id"]), bool(p["bed_clear"])) if p["enabled"] else "disabled"
+        state = shown_state(farm.status(p["id"]), bool(p["bed_clear"]), bool(p["enabled"]))
         counts[state] += 1
     queue = farm.db.queued_jobs()
     return {**counts, "queued": len(queue), "held": sum(1 for j in queue if j["held"]),

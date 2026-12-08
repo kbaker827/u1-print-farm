@@ -46,6 +46,19 @@ function moveJob(jobId, beforeId, endPriority) {
   return act(() => api(`/api/jobs/${jobId}`, { method: "PATCH", body }));
 }
 
+/**
+ * Move a job below the next one. It takes the next job's priority (it cannot
+ * sit among lower ones otherwise), but must not drop further: before the job
+ * after next only when that one has the same priority, else at the end of the
+ * next job's priority group.
+ */
+function moveDown(queue, i) {
+  const next = queue[i + 1];
+  const after = queue[i + 2];
+  const sameGroup = after && after.priority === next.priority;
+  return moveJob(queue[i].id, sameGroup ? after.id : null, next.priority);
+}
+
 function jobControls(job, i, queue) {
   const label = job.file_name;
   const target = el("select", {
@@ -63,8 +76,7 @@ function jobControls(job, i, queue) {
     selects: [priority, target],
     buttons: [
       i > 0 ? icon("up", "↑", "Move up", () => moveJob(job.id, queue[i - 1].id)) : null,
-      i < queue.length - 1 ? icon("down", "↓", "Move down",
-        () => moveJob(job.id, queue[i + 2]?.id ?? null, queue[i + 1].priority)) : null,
+      i < queue.length - 1 ? icon("down", "↓", "Move down", () => moveDown(queue, i)) : null,
       job.held
         ? icon("hold", "▶", "Release (let it print)", () => patchJob(job, { held: false }))
         : icon("hold", "⏸", "Hold (keep it queued, do not print yet)", () => patchJob(job, { held: true })),
@@ -78,8 +90,18 @@ function clearDropMarks() {
   $("queue").classList.remove("drop-end");
 }
 
+let queueSignature = "";
+
 export function renderQueue() {
   const queue = ui.state.queue;
+  // Rebuilt only when something changed, and never mid-drag: a rebuild would
+  // swallow a click or a drag that is under way
+  const signature = JSON.stringify([queue, ui.state.printers.map((p) => [p.id, p.name, p.tags])]);
+  if (signature === queueSignature || ui.dragJob) return;
+  queueSignature = signature;
+  const allHeld = queue.length > 0 && queue.every((j) => j.held);
+  $("hold-all").textContent = allHeld ? "Release all" : "Hold all";
+  $("hold-all").hidden = $("clear-queue").hidden = queue.length === 0;
   const focusKey = $("queue").contains(document.activeElement)
     ? `${document.activeElement.closest("li")?.dataset.id}:${document.activeElement.dataset.key}` : null;
   $("queue-count").textContent = queue.length;
@@ -192,4 +214,17 @@ export async function exportHistory() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/** Hold every queued job, or release them all when all are held. */
+export function holdAll() {
+  const held = !ui.state.queue.every((j) => j.held);
+  return act(() => api("/api/queue/hold", { method: "POST", body: { held } }),
+    held ? "Queue held: nothing new is sent" : "Queue released");
+}
+
+export function clearQueue() {
+  const n = ui.state.queue.length;
+  if (!n || !confirm(`Remove all ${n} queued jobs? Prints already running carry on.`)) return undefined;
+  return act(() => api("/api/queue", { method: "DELETE" }), "Queue cleared");
 }

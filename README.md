@@ -48,7 +48,7 @@ See the [changelog](CHANGELOG.md) for every fix, and for earlier releases.
   four toolheads.
 - **Job queue**: drag-and-drop ordering, N copies at once, high/normal/low
   priority, and send a job to one printer, to a group of printers, or to any.
-  **Hold** a job to keep it in the queue without printing it yet. The queue
+  **Hold** a job (or the whole queue) to keep it without printing it yet. The queue
   shows its total printing time, and each printer card the time its print
   should finish.
 - **Send from the slicer**: the farm speaks the OctoPrint upload API, so
@@ -67,6 +67,8 @@ See the [changelog](CHANGELOG.md) for every fix, and for earlier releases.
 - **Find printers**: scans the local network for U1s.
 - **Controls**: pause, resume, cancel, emergency stop, and **Restart
   Klipper** after an emergency stop or an error.
+- **Service reminders**: a print-hour count per printer, with a reminder
+  when its service is due.
 - **Camera**: snapshots from the printer's camera. Works with stock firmware
   (`monitor.jpg`) and with Extended Firmware (`/webcam/`).
 - **Tidy printers**: files the farm uploads are deleted from the printer
