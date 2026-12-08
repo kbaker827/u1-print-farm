@@ -49,6 +49,12 @@ export function openPrinterDialog(p = null, preset = null) {
   $("find-printers").hidden = Boolean(p);
   $("printer-error").textContent = "";
   form.api_key.placeholder = p?.has_api_key ? "saved – leave blank to keep" : "only if set on the printer";
+  $("clear-key-row").hidden = !p?.has_api_key;
+  $("maintenance-row").hidden = !p;
+  if (p) {
+    form.maintenance_hours.value = p.maintenance.interval_hours || "";
+    $("maintenance-now").textContent = `(${p.maintenance.hours} h since the last service)`;
+  }
   const source = p || preset;
   if (source) {
     form.name.value = source.name || ""; form.host.value = source.host; form.port.value = source.port;
@@ -77,12 +83,14 @@ export async function savePrinter(e) {
     name: form.name.value, host: form.host.value, port: Number(form.port.value) || 80,
     tags: form.tags.value.split(",").map((t) => t.trim()).filter(Boolean),
   };
-  if (form.api_key.value) body.api_key = form.api_key.value;
   const editing = ui.editingPrinter;
+  if (form.api_key.value) body.api_key = form.api_key.value;
+  else if (editing && form.clear_api_key.checked) body.api_key = "";
   await busy(e.submitter, async () => {
     try {
       if (editing) {
         body.enabled = form.enabled.checked;
+        body.maintenance_hours = Number(form.maintenance_hours.value) || 0;
         const spools = spoolsFromForm(form);
         if (spools) body.spools = spools;
         await api(`/api/printers/${editing.id}`, { method: "PATCH", body });

@@ -66,6 +66,14 @@ function cardCallout(p) {
   }
   if (p.farm_state === "error") return el("div", { class: "callout err" }, p.status.message || `Klipper: ${p.status.klippy_state}`);
   if (p.farm_state === "offline" && p.status.error) return el("div", { class: "callout err" }, p.status.error);
+  if (p.maintenance?.due) {
+    return el("div", { class: "callout service" },
+      el("span", {}, `Service due: ${p.maintenance.hours} print hours since the last one.`),
+      el("button", { class: "btn small ghost", type: "button", "data-key": "serviced",
+        onclick: () => confirm(`Mark ${p.name} as serviced? Print hours are counted from now.`) &&
+          act(() => api(`/api/printers/${p.id}/maintenance-done`, { method: "POST" }), `${p.name} serviced`) },
+      "Done"));
+  }
   return null;
 }
 
@@ -118,7 +126,9 @@ function renderCard(p) {
     el("div", {},
       el("h3", {}, p.name),
       el("div", { class: "printer-host" }, host + (p.port !== 80 ? `:${p.port}` : "")),
-      p.tags.length ? el("div", { class: "tags" }, p.tags.map((t) => el("span", { class: "tag" }, t))) : null),
+      p.tags.length || !p.enabled ? el("div", { class: "tags" },
+        p.enabled ? null : el("span", { class: "tag off", title: "Gets no new jobs" }, "disabled"),
+        p.tags.map((t) => el("span", { class: "tag" }, t))) : null),
     el("div", { class: "printer-head-side" },
       el("span", { class: "badge" }, STATE_LABELS[p.farm_state] || p.farm_state),
       el("button", { class: "icon-btn", type: "button", "data-key": "edit", "data-edit": p.id,

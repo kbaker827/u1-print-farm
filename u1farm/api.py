@@ -34,13 +34,14 @@ from .schemas import (
     BulkBedClearIn,
     JobIn,
     JobPatch,
+    QueueHoldIn,
     PrinterIn,
     PrinterPatch,
     SettingsIn,
     valid_host,
 )
 from .spoolman import Spoolman
-from .status import farm_state, status_to_dict
+from .status import shown_state, status_to_dict
 
 __all__ = ["create_app", "valid_host"]
 
@@ -120,8 +121,8 @@ def public_printer(farm: Farm, printer: dict[str, Any]) -> dict[str, Any]:
         "bed_clear": bool(printer["bed_clear"]),
         "tags": printer["tags"],
         "spools": printer["spools"],
-        "farm_state": farm_state(status, bool(printer["bed_clear"])) if printer["enabled"]
-        else "disabled",
+        "farm_state": shown_state(status, bool(printer["bed_clear"]), bool(printer["enabled"])),
+        "maintenance": farm.db.maintenance(printer),
         "status": status_to_dict(status),
         "job_id": job["id"] if job else None,
     }
@@ -200,6 +201,11 @@ def create_app(
         if length.isdigit() and int(length) > MAX_UPLOAD_BYTES + UPLOAD_ENVELOPE_BYTES:
             return JSONResponse({"detail": "file is larger than 1 GiB"}, status_code=413)
         response = await call_next(request)
+        if not protected:
+            # Dashboard files are checked again on every load (a cheap ETag
+            # check): after an upgrade a browser must not run old cached scripts
+            # against the new page
+            response.headers.setdefault("Cache-Control", "no-cache")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
@@ -327,6 +333,14 @@ def create_app(
             farm.log("bed_clear", f"{printer['name']}: bed marked clear", printer_id)
         return public_printer(farm, db.get_printer(printer_id))  # type: ignore[arg-type]
 
+    @app.post("/api/printers/{printer_id}/maintenance-done")
+    def maintenance_done(printer_id: int) -> dict[str, Any]:
+        printer = get_printer_or_404(printer_id)
+        db.reset_maintenance(printer_id)
+        farm.log("maintenance", f"{printer['name']}: maintenance done, hours counted from now",
+                 printer_id)
+        return public_printer(farm, db.get_printer(printer_id))  # type: ignore[arg-type]
+
     @app.post("/api/printers/{printer_id}/{action}")
     async def printer_action(
         printer_id: int, action: Literal["pause", "resume", "cancel", "estop", "restart"]
@@ -438,6 +452,20 @@ def create_app(
         db.requeue_job(job_id)
         db.move_job(job_id, None)
         return db.get_job(job_id)  # type: ignore[return-value]
+
+    @app.post("/api/queue/hold")
+    def hold_queue(body: QueueHoldIn) -> dict[str, int]:
+        changed = db.hold_queue(body.held)
+        if changed:
+            farm.log("queue", f"{changed} queued jobs {'held' if body.held else 'released'}")
+        return {"changed": changed}
+
+    @app.delete("/api/queue")
+    def clear_queue() -> dict[str, int]:
+        removed = db.clear_queue()
+        if removed:
+            farm.log("queue", f"{removed} queued jobs removed")
+        return {"removed": removed}
 
     @app.get("/api/history")
     def history(limit: int = 100) -> list[dict[str, Any]]:

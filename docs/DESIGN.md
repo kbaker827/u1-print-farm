@@ -102,6 +102,12 @@ that did not finish, the share of filament it used. Without an entry the
 rules above apply. A job that never started gets no start time, so it adds
 no printing time to the statistics.
 
+A job whose own file the farm has seen printing is marked as such, so if
+its result is later lost it is reported as unknown, not as never started.
+
+A disabled printer gets no new jobs, but while it still prints (or is in
+an error state) the dashboard shows that state and its controls.
+
 A held job stays in the queue but dispatch skips it. Deleting a file only
 marks it deleted, so the history and statistics of its jobs remain; it
 cannot be printed again until it is uploaded again.

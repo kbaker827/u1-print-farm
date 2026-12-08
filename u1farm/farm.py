@@ -121,7 +121,8 @@ class Farm:
         self._dispatch_lock = asyncio.Lock()
         self._background: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
-        self.events: deque[dict[str, Any]] = deque(maxlen=MAX_EVENTS)
+        # Newest first; the activity log is kept in the database across restarts
+        self.events: deque[dict[str, Any]] = deque(db.recent_events(MAX_EVENTS), maxlen=MAX_EVENTS)
         self.listeners: list[Listener] = []
 
     # Lifecycle ----------------------------------------------------------
@@ -157,6 +158,10 @@ class Farm:
         event = {"time": time.time(), "kind": kind, "message": message, "printer_id": printer_id}
         self.events.appendleft(event)
         _LOGGER.info("%s: %s", kind, message)
+        try:
+            self.db.add_event(event)
+        except Exception:  # a full disk must not stop the farm
+            _LOGGER.exception("could not store the %s event", kind)
         for listener in list(self.listeners):
             try:
                 listener({**event, **data})
@@ -328,6 +333,8 @@ class Farm:
             self.log("print_end", f"{printer['name']}: print {new.print_state}", pid)
 
         job = self.db.active_job_for(pid)
+        if job is not None and active and new.filename == job["remote_name"] and not job["seen_printing"]:
+            self.db.mark_job_seen(job["id"])
         if job is None or job["status"] != "printing" or active:
             return
         if recorded is not None:
@@ -349,19 +356,39 @@ class Farm:
             if recorded.ended_at and (job["started_at"] or 0) <= recorded.ended_at <= time.time():
                 ended_at = recorded.ended_at
         else:
-            if result == "failed":
-                error = new.message or (None if ours else "the printer did not start the job")
-            fraction = 1.0 if result == "done" else (new.progress if ours else 0.0)
             # Never seen printing: the time since it was sent is not printing time
-            started = ours or bool(printer["was_printing"])
+            started = ours or bool(job["seen_printing"]) or bool(printer["was_printing"])
+            if result == "failed" and not ours:
+                error = new.message or (
+                    "the printer no longer reports this print (restarted?), so its result is unknown"
+                    if started else "the printer did not start the job")
+            elif result == "failed":
+                error = new.message
+            fraction = 1.0 if result == "done" else (new.progress if ours else 0.0)
         used = filament_used(job, fraction)
         self.db.finish_job(job["id"], result, error, round(sum(used.values()), 2) if used else None,
                            ended_at, started)
         self.db.set_bed_clear(pid, False)
         self.log("job_" + result, f"{job['file_name']} on {printer['name']}: {result}", pid,
                  job=job, printer=printer, tool_grams=used)
+        self._check_maintenance(printer, job["id"])
         if job["remote_name"]:
             self.spawn(self._remove_remote(printer, job["remote_name"]))
+
+    def _check_maintenance(self, printer: dict[str, Any], job_id: int) -> None:
+        """Log maintenance_due once: when the job just finished took the printer past its interval."""
+        interval = float(printer.get("maintenance_hours") or 0)
+        if not interval:
+            return
+        hours = self.db.printing_hours(printer["id"], printer.get("maintenance_reset_at"))
+        job = self.db.get_job(job_id)
+        took = 0.0
+        if job and job["started_at"] and job["finished_at"]:
+            counted_from = max(job["started_at"], printer.get("maintenance_reset_at") or 0)
+            took = max(0.0, job["finished_at"] - counted_from) / 3600
+        if hours >= interval > hours - took:
+            self.log("maintenance_due", f"{printer['name']}: {hours:.0f} print hours since its "
+                     f"last service (every {interval:g} h)", printer["id"], printer=printer)
 
     @staticmethod
     def _job_result(job: dict[str, Any], new: PrinterStatus, ended: bool) -> str | None:

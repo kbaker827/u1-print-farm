@@ -119,6 +119,8 @@ class PrinterPatch(BaseModel):
     tags: list[str] | None = Field(default=None, max_length=20)
     # Toolhead index ("0"-"3") → Spoolman spool id; null clears the toolhead
     spools: dict[str, int | None] | None = None
+    # Print hours between services; 0 turns the reminder off
+    maintenance_hours: float | None = Field(default=None, ge=0, le=100_000)
 
     @field_validator("name")
     @classmethod
@@ -183,6 +185,10 @@ class JobPatch(BaseModel):
     @classmethod
     def _check_tag(cls, value: str | None) -> str | None:
         return _group(value)
+
+
+class QueueHoldIn(BaseModel):
+    held: bool
 
 
 class NotifyTarget(BaseModel):

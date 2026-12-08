@@ -48,11 +48,19 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_error TEXT,
     filament_grams REAL,
     held INTEGER NOT NULL DEFAULT 0,
+    seen_printing INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    time REAL NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    printer_id INTEGER
+);
 """
 
 # Columns added after the first release: (table, column, definition)
@@ -67,6 +75,11 @@ MIGRATIONS = (
     ("jobs", "held", "INTEGER NOT NULL DEFAULT 0"),
     # A deleted file keeps its row, so the history and statistics of its jobs remain
     ("files", "deleted_at", "REAL"),
+    # Print hours between services (0: no reminder), and when it was last serviced
+    ("printers", "maintenance_hours", "REAL NOT NULL DEFAULT 0"),
+    ("printers", "maintenance_reset_at", "REAL"),
+    # The farm saw the job's own file printing: it did start
+    ("jobs", "seen_printing", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # starting: claimed by a printer, being uploaded and started
@@ -75,7 +88,7 @@ IN_PROGRESS = "('starting', 'printing')"
 ENDED = "('done', 'failed', 'cancelled')"
 NOTIFY_EVENTS = (
     "job_done", "job_failed", "job_cancelled", "dispatch_error", "printer_error",
-    "printer_offline", "print_end", "spoolman_error",
+    "printer_offline", "print_end", "spoolman_error", "dispatched", "maintenance_due",
 )
 DEFAULT_NOTIFY_EVENTS = (
     "job_done", "job_failed", "job_cancelled", "dispatch_error", "printer_error", "printer_offline",
@@ -88,7 +101,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "notify_events": list(DEFAULT_NOTIFY_EVENTS),
     "spoolman_url": "",
 }
-PRINTER_FIELDS = ("name", "host", "port", "api_key", "enabled", "tags", "spools")
+PRINTER_FIELDS = ("name", "host", "port", "api_key", "enabled", "tags", "spools", "maintenance_hours")
 JSON_PRINTER_FIELDS = ("tags", "spools")
 
 
@@ -97,6 +110,8 @@ class DuplicatePrinterError(ValueError):
 
 
 class Database:
+    MAX_STORED_EVENTS = 500
+
     def __init__(self, path: Path | str) -> None:
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -116,6 +131,10 @@ class Database:
                     # unknown, so beds must be confirmed again once
                     self._conn.execute("UPDATE printers SET bed_clear = 0")
         self._unique_printer_addresses()
+        # The dashboard sums each printer's jobs on every poll
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS jobs_printer_status ON jobs (printer_id, status)"
+        )
         self._conn.commit()
 
     def _unique_printer_addresses(self) -> None:
@@ -258,6 +277,31 @@ class Database:
 
     def set_last_seen(self, printer_id: int, when: float) -> None:
         self._write("UPDATE printers SET last_seen = ? WHERE id = ?", (when, printer_id))
+
+    def printing_hours(self, printer_id: int, since: float | None) -> float:
+        """Hours of farm printing a printer has finished since a time (None: ever)."""
+        row = self._one(
+            # A job running when the printer was serviced counts only from then
+            "SELECT COALESCE(SUM(finished_at - MAX(started_at, ?)), 0) AS s FROM jobs "
+            f"WHERE printer_id = ? AND status IN {ENDED} AND started_at IS NOT NULL "
+            "AND finished_at >= ?",
+            (since or 0, printer_id, since or 0),
+        )
+        return float(row["s"]) / 3600 if row else 0.0
+
+    def maintenance(self, printer: dict[str, Any]) -> dict[str, Any]:
+        """Print hours since the last service, against the printer's interval."""
+        interval = float(printer.get("maintenance_hours") or 0)
+        hours = self.printing_hours(printer["id"], printer.get("maintenance_reset_at"))
+        return {
+            "interval_hours": int(interval) if interval.is_integer() else interval,
+            "hours": round(hours, 1),
+            "due": bool(interval) and hours >= interval,
+        }
+
+    def reset_maintenance(self, printer_id: int) -> None:
+        self._write("UPDATE printers SET maintenance_reset_at = ? WHERE id = ?",
+                    (time.time(), printer_id))
 
     def delete_printer(self, printer_id: int) -> None:
         now = time.time()
@@ -471,7 +515,7 @@ class Database:
     def requeue_job(self, job_id: int) -> None:
         self._write(
             "UPDATE jobs SET status = 'queued', printer_id = NULL, finished_at = NULL, "
-            "started_at = NULL, filament_grams = NULL, held = 0 WHERE id = ?",
+            "started_at = NULL, filament_grams = NULL, held = 0, seen_printing = 0 WHERE id = ?",
             (job_id,),
         )
 
@@ -481,9 +525,22 @@ class Database:
             (printer_id, tag, job_id),
         )
 
+    def mark_job_seen(self, job_id: int) -> None:
+        self._write("UPDATE jobs SET seen_printing = 1 WHERE id = ? AND seen_printing = 0", (job_id,))
+
     def set_job_held(self, job_id: int, held: bool) -> None:
         """A held job stays in the queue but is not sent to any printer."""
         self._write("UPDATE jobs SET held = ? WHERE id = ?", (int(held), job_id))
+
+    def hold_queue(self, held: bool) -> int:
+        """Hold or release every queued job; returns how many changed."""
+        return self._change(
+            "UPDATE jobs SET held = ? WHERE status = 'queued' AND held != ?", (int(held), int(held))
+        )
+
+    def clear_queue(self) -> int:
+        """Remove every queued job (not ones on a printer); returns how many."""
+        return self._change("DELETE FROM jobs WHERE status = 'queued'")
 
     def set_job_priority(self, job_id: int, priority: int) -> None:
         self._write("UPDATE jobs SET priority = ? WHERE id = ?", (priority, job_id))
@@ -525,6 +582,23 @@ class Database:
                 "DELETE FROM files WHERE deleted_at IS NOT NULL "
                 "AND id NOT IN (SELECT file_id FROM jobs)"
             )
+
+    # Events -------------------------------------------------------------
+
+    def add_event(self, event: dict[str, Any]) -> None:
+        """Keep an activity-log entry; only the newest MAX_STORED_EVENTS are kept."""
+        with self._lock, self._conn:
+            new_id = self._conn.execute(
+                "INSERT INTO events (time, kind, message, printer_id) VALUES (?, ?, ?, ?)",
+                (event["time"], event["kind"], event["message"][:500], event.get("printer_id")),
+            ).lastrowid or 0
+            self._conn.execute("DELETE FROM events WHERE id <= ?", (new_id - self.MAX_STORED_EVENTS,))
+
+    def recent_events(self, limit: int) -> list[dict[str, Any]]:
+        """The newest events first."""
+        return self._all(
+            "SELECT time, kind, message, printer_id FROM events ORDER BY id DESC LIMIT ?", (limit,)
+        )
 
     # Settings -----------------------------------------------------------
 

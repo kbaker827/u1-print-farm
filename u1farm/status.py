@@ -164,6 +164,16 @@ def farm_state(status: PrinterStatus, bed_clear: bool) -> str:
     return "ready" if bed_clear else "needs_clear"
 
 
+def shown_state(status: PrinterStatus, bed_clear: bool, enabled: bool) -> str:
+    """The state to show for a printer. A disabled printer is shown as such only
+    when idle: while it still prints (or has failed) its real state, and with
+    it the controls to pause, cancel or stop it, must stay visible."""
+    state = farm_state(status, bed_clear)
+    if enabled or state in ("printing", "paused", "error"):
+        return state
+    return "disabled"
+
+
 def status_to_dict(status: PrinterStatus) -> dict[str, Any]:
     return {
         "online": status.online,
