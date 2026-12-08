@@ -25,6 +25,22 @@ open the dashboard from any browser on your network.
 > Not affiliated with or endorsed by Snapmaker. It has been tested against a
 > simulated U1, not yet against real hardware. Watch your first prints.
 
+## What's new in 0.3.0
+
+- **Restart Klipper** from the dashboard after an emergency stop or an error.
+- **Hold** a queued job: it keeps its place but is not printed until you
+  release it.
+- **Export CSV**: download the print history for a spreadsheet.
+- **Finish times**: each printer card shows when its print should be done,
+  and the queue shows its total printing time.
+- **More reliable results**: a print that ended while the farm was not
+  watching (for example, the printer was switched off overnight) is now
+  recorded from the printer's own history instead of as failed.
+- **History kept**: deleting a file no longer erases its prints from the
+  history and statistics.
+
+See the [changelog](CHANGELOG.md) for every fix, and for earlier releases.
+
 ## Features
 
 - **Live dashboard**: state, progress, layer, time left, bed and all four
