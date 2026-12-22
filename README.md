@@ -10,6 +10,8 @@
 </p>
 
 
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/goofoo)
+
 A print farm manager for **Snapmaker U1** printers. Watch every printer on
 one screen, keep a queue of jobs, and send the next job to the next free U1
 that has the right filament loaded.
